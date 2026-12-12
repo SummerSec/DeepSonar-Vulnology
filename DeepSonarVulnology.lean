@@ -13,10 +13,12 @@ import DeepSonarVulnology.Domains.OpenHarmony
 import DeepSonarVulnology.Domains.Chrome
 import DeepSonarVulnology.Domains.Database
 import DeepSonarVulnology.Domains.Mobile
+import DeepSonarVulnology.Domains.SeverityMatrix
 import DeepSonarVulnology.Mechanisms.MemoryBounds
 import DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 import DeepSonarVulnology.Mechanisms.TraceLifecycle
 import DeepSonarVulnology.Mechanisms.CoreEight
+import DeepSonarVulnology.Mechanisms.WebExtensions
 import DeepSonarVulnology.Mechanisms.UnifiedFinding
 import DeepSonarVulnology.Runner.Types
 import DeepSonarVulnology.Runner.Registry

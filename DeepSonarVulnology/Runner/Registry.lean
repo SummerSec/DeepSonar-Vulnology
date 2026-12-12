@@ -10,10 +10,12 @@ import DeepSonarVulnology.Domains.OpenHarmony
 import DeepSonarVulnology.Domains.Chrome
 import DeepSonarVulnology.Domains.Database
 import DeepSonarVulnology.Domains.Mobile
+import DeepSonarVulnology.Domains.SeverityMatrix
 import DeepSonarVulnology.Mechanisms.MemoryBounds
 import DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 import DeepSonarVulnology.Mechanisms.TraceLifecycle
 import DeepSonarVulnology.Mechanisms.CoreEight
+import DeepSonarVulnology.Mechanisms.WebExtensions
 import DeepSonarVulnology.Mechanisms.UnifiedFinding
 
 namespace DeepSonarVulnology.Runner
@@ -27,10 +29,12 @@ open DeepSonarVulnology.Domains.OpenHarmony
 open DeepSonarVulnology.Domains.Chrome
 open DeepSonarVulnology.Domains.Database
 open DeepSonarVulnology.Domains.Mobile
+open DeepSonarVulnology.Domains.SeverityMatrix
 open DeepSonarVulnology.Mechanisms.MemoryBounds
 open DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 open DeepSonarVulnology.Mechanisms.TraceLifecycle
 open DeepSonarVulnology.Mechanisms.CoreEight
+open DeepSonarVulnology.Mechanisms.WebExtensions
 open DeepSonarVulnology.Mechanisms.UnifiedFinding
 
 /-- 进程内内核验证器启动时一次性加载的预编译 `.olean` 模块列表。 -/
@@ -43,10 +47,12 @@ def adapterImports : Array Import := #[
   { module := `DeepSonarVulnology.Domains.Chrome },
   { module := `DeepSonarVulnology.Domains.Database },
   { module := `DeepSonarVulnology.Domains.Mobile },
+  { module := `DeepSonarVulnology.Domains.SeverityMatrix },
   { module := `DeepSonarVulnology.Mechanisms.MemoryBounds },
   { module := `DeepSonarVulnology.Mechanisms.ArithmeticOverflow },
   { module := `DeepSonarVulnology.Mechanisms.TraceLifecycle },
   { module := `DeepSonarVulnology.Mechanisms.CoreEight },
+  { module := `DeepSonarVulnology.Mechanisms.WebExtensions },
   { module := `DeepSonarVulnology.Mechanisms.UnifiedFinding }
 ]
 
@@ -610,6 +616,167 @@ private def encodeSecrets (j : Json) : Except String Expr := do
     boolExpr (← reqBool j "holds_without_missing_authz")
   ]
 
+/-! ### 4. 六类 Web 扩展机理与严重度矩阵编码器 -/
+
+private def encodeClientSide (j : Json) : Except String Expr := do
+  let kindExpr ← match ← reqStr j "kind" with
+    | "xss" | "uxss" | "xss_or_uxss" => pure (mkConst ``ClientSideKind.xssOrUxss)
+    | "message_channel" | "postmessage" => pure (mkConst ``ClientSideKind.messageChannel)
+    | "cors" => pure (mkConst ``ClientSideKind.cors)
+    | "open_redirect" => pure (mkConst ``ClientSideKind.openRedirect)
+    | "clickjacking" => pure (mkConst ``ClientSideKind.clickjacking)
+    | other => throw s!"非法 client-side kind: '{other}'"
+  return mkAppN (mkConst ``ClientSideEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    kindExpr,
+    boolExpr (← reqBool j "attacker_controlled_context"),
+    boolExpr (← reqBool j "reaches_other_user_session"),
+    boolExpr (← reqBool j "steals_cred_or_cross_origin_exec_or_sensitive_action"),
+    boolExpr (← optBoolDef j "credential_left_origin" false),
+    boolExpr (← optBoolDef j "chains_to_script_exec" false),
+    boolExpr (← optBoolDef j "drove_sensitive_action" false)
+  ]
+
+private def encodeLogicFlaw (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``LogicFlawEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "server_rule_bypassed"),
+    boolExpr (← reqBool j "independent_of_missing_authz"),
+    boolExpr (← reqBool j "grants_unauthorized_value_or_state"),
+    boolExpr (← reqBool j "reproducible_outcome")
+  ]
+
+private def parseQuotaEvent (j : Json) : Except String Expr := do
+  match ← reqStr j "kind" with
+  | "check_quota" => return mkApp (mkConst ``QuotaEvent.checkQuota) (natExpr (← reqNat j "amount"))
+  | "consume" => return mkApp (mkConst ``QuotaEvent.consume) (natExpr (← reqNat j "amount"))
+  | "redeem_once" => return mkApp (mkConst ``QuotaEvent.redeemOnce) (natExpr (← reqNat j "token_id"))
+  | other => throw s!"非法 quota event kind: '{other}'"
+
+private def encodeLogicReplay (j : Json) : Except String Expr := do
+  let rawEvents ← match j.getObjVal? "events" with
+    | .ok (.arr arr) => pure arr.toList
+    | _ => throw "缺少数组字段 'events'"
+  let mut evExprs : List Expr := []
+  for item in rawEvents do
+    evExprs := evExprs ++ [← parseQuotaEvent item]
+  return mkAppN (mkConst ``LogicReplayEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    natExpr (← reqNat j "initial_quota"),
+    listExpr (mkConst ``QuotaEvent) id evExprs
+  ]
+
+private def encodeAiAgent (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``AiAgentEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "controls_context_or_tool_channel"),
+    boolExpr (← reqBool j "boundary_check_missing"),
+    boolExpr (← reqBool j "gains_unauthorized_data_cred_or_action"),
+    boolExpr (← optBoolDef j "text_echo_only" false),
+    boolExpr (← optBoolDef j "self_session_jailbreak_only" false),
+    boolExpr (← optBoolDef j "reaches_server_exec_sink" false)
+  ]
+
+private def diagnoseAiAgent (j : Json) : List String :=
+  match j.getObjValAs? Bool "reaches_server_exec_sink" with
+  | .ok true => ["AiAgent.A7_reaches_server_exec_sink_must_route_to_rce"]
+  | _ => []
+
+private def encodeComponent (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``ComponentEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "reachable_in_deployment"),
+    boolExpr (← reqBool j "realistic_preconditions"),
+    boolExpr (← reqBool j "target_unpatched"),
+    boolExpr (← reqBool j "not_sbom_or_version_only"),
+    boolExpr (← optBoolDef j "is_supply_chain_pkg" false),
+    boolExpr (← optBoolDef j "supply_chain_code_executed" false)
+  ]
+
+private def encodeCloudNative (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``CloudNativeEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "not_designed_public"),
+    boolExpr (← reqBool j "not_already_cloud_admin"),
+    boolExpr (← reqBool j "isolation_or_policy_broken"),
+    boolExpr (← reqBool j "gains_cross_boundary_access_or_exec"),
+    boolExpr (← optBoolDef j "not_health_or_version_only" true)
+  ]
+
+private def encodeCrypto (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``CryptoEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "trusted_authenticity_or_integrity_check"),
+    boolExpr (← reqBool j "check_missing_bypassable_or_malleable"),
+    boolExpr (← reqBool j "forged_data_accepted_by_system"),
+    boolExpr (← reqBool j "realistic_attacker_model"),
+    boolExpr (← optBoolDef j "not_weak_algo_theory_only" true)
+  ]
+
+private def parseDataScale (s : String) : Except String DataScale :=
+  match s with
+  | "none" => .ok .none
+  | "single" => .ok .single
+  | "enumerable" => .ok .enumerable
+  | "full_dump" => .ok .fullDump
+  | other => .error s!"非法 data_scale: '{other}'"
+
+private def dataScaleExpr : DataScale → Expr
+  | .none => mkConst ``DataScale.none
+  | .single => mkConst ``DataScale.single
+  | .enumerable => mkConst ``DataScale.enumerable
+  | .fullDump => mkConst ``DataScale.fullDump
+
+private def parseDataSens (s : String) : Except String DataSensitivity :=
+  match s with
+  | "low" => .ok .low
+  | "medium" => .ok .medium
+  | "high" => .ok .high
+  | other => .error s!"非法 data_sensitivity: '{other}'"
+
+private def dataSensExpr : DataSensitivity → Expr
+  | .low => mkConst ``DataSensitivity.low
+  | .medium => mkConst ``DataSensitivity.medium
+  | .high => mkConst ``DataSensitivity.high
+
+private def parseOptSeverity (j : Json) (field : String) : Except String (Option Severity) :=
+  match j.getObjVal? field with
+  | .error _ | .ok .null => .ok none
+  | .ok (.str s) => return some (← parseSeverity s)
+  | .ok _ => .error s!"字段 '{field}' 必须是严重度字符串或 null"
+
+private def parseSeverityClaim (j : Json) : Except String SeverityClaimEvidence := do
+  return {
+    claimedSeverity := ← parseSeverity (← reqStr j "claimed_severity")
+    designedPublic := ← optBoolDef j "designed_public" false
+    unauthorizedAccessEstablished := ← reqBool j "unauthorized_access_established"
+    scale := ← parseDataScale (← reqStr j "data_scale")
+    sensitivity := ← parseDataSens (← reqStr j "data_sensitivity")
+    lowFullDumpExtraImpact := ← optBoolDef j "low_full_dump_extra_impact" false
+    env := ← parseEnvTier (← reqStr j "environment")
+    chainTerminalSeverity := ← parseOptSeverity j "chain_terminal_severity"
+    chainTerminalProven := ← optBoolDef j "chain_terminal_proven" false
+    isRegressionBypass := ← optBoolDef j "is_regression_bypass" false
+    regressionReRatedByActualImpact := ← optBoolDef j "regression_rerated_by_actual_impact" true
+    isExactDuplicate := ← optBoolDef j "is_exact_duplicate" false
+  }
+
+private def severityClaimExpr (e : SeverityClaimEvidence) : Expr :=
+  mkAppN (mkConst ``SeverityClaimEvidence.mk) #[
+    severityExpr e.claimedSeverity,
+    boolExpr e.designedPublic,
+    boolExpr e.unauthorizedAccessEstablished,
+    dataScaleExpr e.scale,
+    dataSensExpr e.sensitivity,
+    boolExpr e.lowFullDumpExtraImpact,
+    envTierExpr e.env,
+    optExpr (mkConst ``Severity) severityExpr e.chainTerminalSeverity,
+    boolExpr e.chainTerminalProven,
+    boolExpr e.isRegressionBypass,
+    boolExpr e.regressionReRatedByActualImpact,
+    boolExpr e.isExactDuplicate
+  ]
+
 /-! ### 完整规则注册表 -/
 
 def registry : List RuleSpec := [
@@ -775,7 +942,68 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkSecrets
     soundThm := ``checkSecrets_sound
-    encode := encodeSecrets }
+    encode := encodeSecrets },
+
+  { id := "mech.client-side"
+    aliases := ["client-side", "CWE-79", "CWE-346", "CWE-942", "CWE-601", "CWE-1021"]
+    mode := .decidable
+    checkFn := ``checkClientSide
+    soundThm := ``checkClientSide_sound
+    encode := encodeClientSide },
+
+  { id := "mech.logic-flaw"
+    aliases := ["logic-flaw", "CWE-840"]
+    mode := .decidable
+    checkFn := ``checkLogicFlaw
+    soundThm := ``checkLogicFlaw_sound
+    encode := encodeLogicFlaw },
+
+  { id := "mech.logic-replay"
+    aliases := ["logic-replay", "quota-escape"]
+    mode := .witness
+    checkFn := ``checkLogicReplayWitness
+    soundThm := ``checkLogicReplayWitness_sound
+    encode := encodeLogicReplay },
+
+  { id := "mech.ai-agent"
+    aliases := ["ai-agent", "CWE-1427"]
+    mode := .decidable
+    checkFn := ``checkAiAgent
+    soundThm := ``checkAiAgent_sound
+    encode := encodeAiAgent
+    diagnose := diagnoseAiAgent },
+
+  { id := "mech.component"
+    aliases := ["component", "CWE-1395", "CWE-1188"]
+    mode := .decidable
+    checkFn := ``checkComponent
+    soundThm := ``checkComponent_sound
+    encode := encodeComponent },
+
+  { id := "mech.cloud-native"
+    aliases := ["cloud-native", "CWE-653", "CWE-732"]
+    mode := .decidable
+    checkFn := ``checkCloudNative
+    soundThm := ``checkCloudNative_sound
+    encode := encodeCloudNative },
+
+  { id := "mech.crypto"
+    aliases := ["crypto", "CWE-347", "CWE-353", "CWE-345", "CWE-295"]
+    mode := .decidable
+    checkFn := ``checkCrypto
+    soundThm := ``checkCrypto_sound
+    encode := encodeCrypto },
+
+  { id := "severity.matrix"
+    aliases := ["matrix", "adj"]
+    mode := .decidable
+    checkFn := ``checkSeverityClaim
+    soundThm := ``checkSeverityClaim_sound
+    encode := fun j => do return severityClaimExpr (← parseSeverityClaim j)
+    diagnose := fun j =>
+      match parseSeverityClaim j with
+      | .ok sc => diagnoseSeverityFailures sc
+      | .error _ => [] }
 ]
 
 /-- 按主 ID 或别名查找验证规则。 -/
