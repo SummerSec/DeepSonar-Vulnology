@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Elan & Lean 4 toolchain
+        run: |
+          curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" show
+
+      - name: Build verifier & full library
+        run: |
+          lake build
+          lake build DeepSonarVulnology
+
+      - name: Run proofs, overclaim rejections & kernel tests
+        run: lake test
+
+      - name: Run soundness & axiom audit
+        run: lake lint

@@ -2,7 +2,7 @@
 
 DeepSonar 原生 Lean 4 形式化漏洞与门禁验证内核。
 
-本项目将 [DeepSonar-Skills](https://github.com/SummerSec/DeepSonar-Skills) 的跨域证成门禁（G1–G5）、五大专项域门禁、八类通用漏洞机理、数学边界模型与执行轨迹见证模型编译为 Lean 4 机器可证明规则，通过进程内 Lean 4 内核完成校验、父级分类提升与公理审计，供 [DeepSonar](https://github.com/SummerSec/DeepSonar) 调度器调用。
+本项目将 [DeepSonar-Skills](https://github.com/SummerSec/DeepSonar-Skills) 的跨域证成门禁（G1–G5）、五大专项域门禁、全部 14 类漏洞机理（8 类通用机理 + 6 类 Web 扩展类型）、§7/§8 数据规模敏感度矩阵与调整条款、数学边界模型与执行轨迹见证模型编译为 Lean 4 机器可证明规则，通过进程内 Lean 4 内核完成校验、父级分类提升与公理审计，供 [DeepSonar](https://github.com/SummerSec/DeepSonar) 调度器调用。
 
 ## 架构层次
 
@@ -15,9 +15,9 @@ DeepSonar 原生 Lean 4 形式化漏洞与门禁验证内核。
 | `DeepSonarVulnology/Core/` | 可判定/单向见证组合子、公理审计白名单（仅 `propext` / `Classical.choice` / `Quot.sound`）、纯 Lean 4 SHA-256 |
 | `DeepSonarVulnology/Theories/` | 状态转移系统（`Transition.Trace`、`ReachableViolation`）、整数区间相交、变换方向与缓冲区边界理论 |
 | `DeepSonarVulnology/Gates/` | 跨域证成门禁（G1–G5）、三态互斥定理（成立 / 信息性 Fact / 证据不足）与失败门禁诊断 |
-| `DeepSonarVulnology/Domains/` | 全局报告铁律（`confidence=low` / `severity=none` / `ch_only` 拒绝）与五大域门禁（Web / OpenHarmony / Chrome / Database / Mobile） |
-| `DeepSonarVulnology/Mechanisms/` | 内存越界、算术溢出、并发/TOCTOU 与 UAF/Double-Free 轨迹见证、八类通用机理、`secrets/authz` 四步消歧、统一 Finding 合成 |
-| `DeepSonarVulnology/Runner/` | 进程内 Lean 4 C++ 内核验证器（`verify` / `serve` / `list`）、宿主侧 SHA-256 与防符号链接源码绑定 |
+| `DeepSonarVulnology/Domains/` | 全局报告铁律（`confidence=low` / `severity=none` / `ch_only` 拒绝）、§7/§8 规模敏感度矩阵与 ADJ 调整条款、五大域门禁（Web / OpenHarmony / Chrome / Database / Mobile） |
+| `DeepSonarVulnology/Mechanisms/` | 内存越界、算术溢出、并发/TOCTOU 与 UAF/Double-Free/配额重放轨迹见证、全部 14 类 `vuln_type` 机理、`secrets/authz` 消歧与 A7 路由定理、统一 Finding 合成 |
+| `DeepSonarVulnology/Runner/` | 进程内 Lean 4 C++ 内核验证器（27 条规则、`verify` / `serve` / `list`）、宿主侧 SHA-256 与防符号链接源码绑定 |
 | `DeepSonarVulnologyTests/` | 编译期正例证明、`expect_proof_error` 过度声明拒绝测试、SHA-256 向量与端到端内核测试、`lake lint` 公理审计 |
 
 ## 快速开始
