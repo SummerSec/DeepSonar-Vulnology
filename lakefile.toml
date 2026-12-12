@@ -1,0 +1,31 @@
+name = "deepsonar-vulnology"
+version = "0.1.0"
+description = "DeepSonar native Lean 4 formal vulnerability verification kernel aligned with DeepSonar-Skills gates and DeepSonar evidence contracts"
+license = "LicenseRef-DeepSonar-Proprietary"
+defaultTargets = ["deepsonar-vulnology"]
+testDriver = "deepsonar_vulnology_test"
+lintDriver = "deepsonar_vulnology_lint"
+moreLeanArgs = ["--tstack=65536"]
+
+[[lean_lib]]
+name = "DeepSonarVulnology"
+globs = ["DeepSonarVulnology.*"]
+
+[[lean_lib]]
+name = "DeepSonarVulnologyTests"
+globs = ["DeepSonarVulnologyTests.+"]
+
+[[lean_exe]]
+name = "deepsonar-vulnology"
+root = "DeepSonarVulnology.Runner.Main"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "deepsonar_vulnology_test"
+root = "DeepSonarVulnologyTests.Main"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "deepsonar_vulnology_lint"
+root = "DeepSonarVulnologyTests.Lint"
+supportInterpreter = true
