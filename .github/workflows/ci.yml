@@ -9,8 +9,17 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout SHA-256 repository
+        run: |
+          git clone --filter=blob:none "https://github.com/${GITHUB_REPOSITORY}.git" .
+          if [ -n "${GITHUB_EVENT_PULL_REQUEST_HEAD_SHA:-}" ]; then
+            git fetch origin "${GITHUB_EVENT_PULL_REQUEST_HEAD_SHA}"
+            git checkout --detach "${GITHUB_EVENT_PULL_REQUEST_HEAD_SHA}"
+          else
+            git checkout --detach "${GITHUB_SHA}"
+          fi
+        env:
+          GITHUB_EVENT_PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
       - name: Install Elan & Lean 4 toolchain
         run: |
