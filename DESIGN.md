@@ -150,9 +150,10 @@
 
 DeepSonar 调度器通过 `apps/scheduler/src/vulnology-client.ts` 与 `vulnology-gate.ts` 复用常驻 `serve` 子进程，并挂载于 `verify.ts` 的三条确认主路径（仅在 `strategy.ok` 时触发）：
 
-- **默认关闭**：`DEEPSONAR_VULNOLOGY_ENABLED=false`，零行为变化。
-- **观察审计模式**（`ENABLED=true, ENFORCE=false`）：记录完整 `vulnology` 证明或拒绝审计字段进 `verification_state`，不阻断既有 `fact_first` 确认。
-- **硬门阻断模式**（`ENABLED=true, ENFORCE=true`）：`verdict !== "proved"`、缺少显式请求或验证器不可用时 fail closed 阻断确认，并将精确 `vulnology:<failed_gate>` 回传给 Hub / Agent 修正。
+- **默认启用（硬门校验显式请求）**：`DEEPSONAR_VULNOLOGY_ENABLED=true`、`DEEPSONAR_VULNOLOGY_ENFORCE=true`、`DEEPSONAR_VULNOLOGY_REQUIRE_REQUEST=false`；留空 `DEEPSONAR_VULNOLOGY_BIN` 时自动探测 `/usr/local/bin/deepsonar-vulnology`、同级构建目录或 `PATH`。
+- **缺请求默认放行 / 强制模式**：未提交显式 `vulnology` 块时记录 `skipped_no_request` 不阻断既有 CTF 与非安全流程；设为 `DEEPSONAR_VULNOLOGY_REQUIRE_REQUEST=true` 时缺请求同样阻断。
+- **观察审计模式**（`ENFORCE=false`）：记录完整 `vulnology` 证明或拒绝审计字段进 `verification_state`，不阻断既有 `fact_first` 确认。
+- **关闭模式**（`ENABLED=false`）：完全跳过形式化核验。
 
 ---
 

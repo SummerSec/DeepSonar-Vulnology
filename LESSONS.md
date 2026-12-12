@@ -61,3 +61,10 @@
 - **现象**：新建 `DeepSonar-Vulnology` 初次提交时，作者落成了 `sum <sum@sumdeMacBook-Pro.local>`，因为 `SummerSec` 之前只写在 `DeepSonar/.git/config` 局部配置中，本机不存在 `~/.gitconfig`。
 - **结论**：新建仓库执行首次提交前，必须先检查 `git config user.name` 与 `git config user.email`，避免推上远端后再变基重写历史。
 - **下次**：若遇未配置全局身份，先请用户确认再设置全局配置，绝不擅自改写用户 `git config` 或静默强推。
+
+## 十、`actions/checkout@v4` 无法直接检出 GitHub SHA-256 对象格式仓库
+
+- **现象**：`.github/workflows/ci.yml` 使用 `actions/checkout@v4` 时，在 GitHub Actions 上连续报 `fatal: couldn't find remote ref <64位SHA-256>`。
+- **原因**：`actions/checkout@v4` 内部执行裸 `git init`（默认创建 `sha1` 仓库），再 `fetch` 64 位 SHA-256 提交号时被 Git 拒绝。
+- **结论**：SHA-256 仓库在 Actions 中必须通过 `git clone` 自动协商 `object-format=sha256`，而不是依赖 `actions/checkout@v4` 的 `git init + fetch`。
+- **下次**：在 SHA-256 仓库的工作流里直接使用 `git clone --filter=blob:none` 加 `git checkout --detach "$GITHUB_SHA"` 检出目标提交。
