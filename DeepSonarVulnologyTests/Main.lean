@@ -747,5 +747,69 @@ def main : IO UInt32 := do
     ])
   ]) "rejected" (expectedFailGate := some "SeverityMatrix.overclaimed_severity_exceeds_matrix_and_adj_cap")
 
+  -- 10. 六项高频 CWE（306/287/352/23/36/78/77）及父级提升链测试
+  st ← runCase env baseDir st "cwe306.missing_auth_lifts_287" (Json.mkObj [
+    ("cwe", .str "CWE-306"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("critical_function", .bool true),
+      ("auth_required", .bool true), ("auth_checked", .bool false),
+      ("grants_protected_access", .bool true)
+    ])
+  ]) "proved" (expectedLift := some "CWE-287")
+
+  st ← runCase env baseDir st "cwe287.bypassed_auth_proved" (Json.mkObj [
+    ("cwe", .str "CWE-287"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("auth_required", .bool true),
+      ("auth_checked", .bool true), ("auth_bypassed_or_forged", .bool true),
+      ("grants_protected_access", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "cwe352.high_impact_csrf_proved" (Json.mkObj [
+    ("cwe", .str "CWE-352"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("state_changing_action", .bool true),
+      ("ambient_credential_used", .bool true), ("anti_csrf_missing_or_bypassed", .bool true),
+      ("causes_funds_privilege_or_takeover_impact", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "cwe352.nonsensitive_csrf_rejected" (Json.mkObj [
+    ("cwe", .str "CWE-352"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("state_changing_action", .bool true),
+      ("ambient_credential_used", .bool true), ("anti_csrf_missing_or_bypassed", .bool true),
+      ("causes_funds_privilege_or_takeover_impact", .bool false)
+    ])
+  ]) "rejected"
+
+  st ← runCase env baseDir st "cwe23.relative_traversal_lifts_22" (Json.mkObj [
+    ("cwe", .str "CWE-23"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controls_path", .bool true),
+      ("uses_relative_dot_dot", .bool true), ("escapes_intended_root", .bool true),
+      ("normalization_missing_or_bypassed", .bool true), ("reaches_file_op", .bool true)
+    ])
+  ]) "proved" (expectedLift := some "CWE-22")
+
+  st ← runCase env baseDir st "cwe36.absolute_traversal_lifts_22" (Json.mkObj [
+    ("cwe", .str "CWE-36"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controls_path", .bool true),
+      ("uses_absolute_path", .bool true), ("escapes_intended_root", .bool true),
+      ("normalization_missing_or_bypassed", .bool true), ("reaches_file_op", .bool true)
+    ])
+  ]) "proved" (expectedLift := some "CWE-22")
+
+  st ← runCase env baseDir st "cwe78.os_cmd_lifts_77_and_74" (Json.mkObj [
+    ("cwe", .str "CWE-78"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controlled", .bool true),
+      ("is_os_shell_command", .bool true), ("reaches_command_sink", .bool true),
+      ("breaks_command_structure", .bool true), ("neutralization_missing_or_bypassed", .bool true)
+    ])
+  ]) "proved" (expectedLift := some "CWE-74")
+
   IO.println s!"DeepSonarVulnology 测试完成: 通过 {st.passed} 项，失败 {st.failed} 项"
   return if st.failed == 0 then 0 else 1

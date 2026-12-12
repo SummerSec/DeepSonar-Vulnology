@@ -17,7 +17,7 @@ DeepSonar 原生 Lean 4 形式化漏洞与门禁验证内核。
 | `DeepSonarVulnology/Gates/` | 跨域证成门禁（G1–G5）、三态互斥定理（成立 / 信息性 Fact / 证据不足）与失败门禁诊断 |
 | `DeepSonarVulnology/Domains/` | 全局报告铁律（`confidence=low` / `severity=none` / `ch_only` 拒绝）、§7/§8 规模敏感度矩阵与 ADJ 调整条款、五大域门禁（Web / OpenHarmony / Chrome / Database / Mobile） |
 | `DeepSonarVulnology/Mechanisms/` | 内存越界、算术溢出、并发/TOCTOU 与 UAF/Double-Free/配额重放轨迹见证、全部 14 类 `vuln_type` 机理、`secrets/authz` 消歧与 A7 路由定理、统一 Finding 合成 |
-| `DeepSonarVulnology/Runner/` | 进程内 Lean 4 C++ 内核验证器（27 条规则、`verify` / `serve` / `list`）、宿主侧 SHA-256 与防符号链接源码绑定 |
+| `DeepSonarVulnology/Runner/` | 进程内 Lean 4 C++ 内核验证器（34 条规则、`verify` / `serve` / `list`）、宿主侧 SHA-256 与防符号链接源码绑定 |
 | `DeepSonarVulnologyTests/` | 编译期正例证明、`expect_proof_error` 过度声明拒绝测试、SHA-256 向量与端到端内核测试、`lake lint` 公理审计 |
 
 ## 快速开始

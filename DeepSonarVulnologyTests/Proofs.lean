@@ -15,6 +15,7 @@ import DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 import DeepSonarVulnology.Mechanisms.TraceLifecycle
 import DeepSonarVulnology.Mechanisms.CoreEight
 import DeepSonarVulnology.Mechanisms.WebExtensions
+import DeepSonarVulnology.Mechanisms.HighFreqCwe
 import DeepSonarVulnology.Mechanisms.UnifiedFinding
 import DeepSonarVulnologyTests.Assert
 
@@ -35,6 +36,7 @@ open DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 open DeepSonarVulnology.Mechanisms.TraceLifecycle
 open DeepSonarVulnology.Mechanisms.CoreEight
 open DeepSonarVulnology.Mechanisms.WebExtensions
+open DeepSonarVulnology.Mechanisms.HighFreqCwe
 open DeepSonarVulnology.Mechanisms.UnifiedFinding
 
 /-! ### 1. 公理审计（必须全部仅依赖标准公理） -/
@@ -75,6 +77,14 @@ open DeepSonarVulnology.Mechanisms.UnifiedFinding
 #check_clean_axioms checkSeverityClaim_sound
 #check_clean_axioms exactDuplicate_blocks_severityClaim
 #check_clean_axioms unreratedRegression_blocks_severityClaim
+#check_clean_axioms checkMissingCriticalAuth_sound
+#check_clean_axioms checkImproperAuth_sound
+#check_clean_axioms checkCsrf_sound
+#check_clean_axioms nonsensitive_csrf_blocked
+#check_clean_axioms checkRelativePathTraversal_sound
+#check_clean_axioms checkAbsolutePathTraversal_sound
+#check_clean_axioms checkOsCommandInjection_sound
+#check_clean_axioms checkCommandInjection_sound
 
 /-! ### 2. 正例证明测试 -/
 
@@ -312,6 +322,18 @@ theorem sample_logic_replay_proved :
       events := [.consume 60, .consume 60]
     } :=
   fromWitnessTrue checkLogicReplayWitness_sound _ rfl
+
+-- 非敏感操作缺 CSRF token 不得通过 CWE-352 高危门禁
+expect_proof_error
+  theorem overclaim_nonsensitive_csrf :
+      CsrfHolds {
+        inScope := true
+        stateChangingAction := true
+        ambientCredentialUsed := true
+        antiCsrfMissingOrBypassed := true
+        causesFundsPrivilegeOrTakeoverImpact := false
+      } :=
+    fromCheckTrue checkCsrf_sound _ rfl
 
 #check_clean_axioms sample_logic_replay_proved
 
