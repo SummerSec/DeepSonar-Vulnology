@@ -19,6 +19,7 @@ import DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 import DeepSonarVulnology.Mechanisms.TraceLifecycle
 import DeepSonarVulnology.Mechanisms.CoreEight
 import DeepSonarVulnology.Mechanisms.WebExtensions
+import DeepSonarVulnology.Mechanisms.HighFreqCwe
 import DeepSonarVulnology.Mechanisms.UnifiedFinding
 import DeepSonarVulnology.Runner.Types
 import DeepSonarVulnology.Runner.Registry

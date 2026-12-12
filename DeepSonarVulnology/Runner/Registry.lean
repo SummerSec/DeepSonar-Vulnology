@@ -16,6 +16,7 @@ import DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 import DeepSonarVulnology.Mechanisms.TraceLifecycle
 import DeepSonarVulnology.Mechanisms.CoreEight
 import DeepSonarVulnology.Mechanisms.WebExtensions
+import DeepSonarVulnology.Mechanisms.HighFreqCwe
 import DeepSonarVulnology.Mechanisms.UnifiedFinding
 
 namespace DeepSonarVulnology.Runner
@@ -35,6 +36,7 @@ open DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 open DeepSonarVulnology.Mechanisms.TraceLifecycle
 open DeepSonarVulnology.Mechanisms.CoreEight
 open DeepSonarVulnology.Mechanisms.WebExtensions
+open DeepSonarVulnology.Mechanisms.HighFreqCwe
 open DeepSonarVulnology.Mechanisms.UnifiedFinding
 
 /-- 进程内内核验证器启动时一次性加载的预编译 `.olean` 模块列表。 -/
@@ -53,6 +55,7 @@ def adapterImports : Array Import := #[
   { module := `DeepSonarVulnology.Mechanisms.TraceLifecycle },
   { module := `DeepSonarVulnology.Mechanisms.CoreEight },
   { module := `DeepSonarVulnology.Mechanisms.WebExtensions },
+  { module := `DeepSonarVulnology.Mechanisms.HighFreqCwe },
   { module := `DeepSonarVulnology.Mechanisms.UnifiedFinding }
 ]
 
@@ -777,6 +780,48 @@ private def severityClaimExpr (e : SeverityClaimEvidence) : Expr :=
     boolExpr e.isExactDuplicate
   ]
 
+/-! ### 5. 六项高频 CWE（287/306/352/23/36/77/78）编码器 -/
+
+private def encodeAuth (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``AuthEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← optBoolDef j "critical_function" true),
+    boolExpr (← reqBool j "auth_required"),
+    boolExpr (← reqBool j "auth_checked"),
+    boolExpr (← optBoolDef j "auth_bypassed_or_forged" false),
+    boolExpr (← reqBool j "grants_protected_access")
+  ]
+
+private def encodeCsrf (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``CsrfEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "state_changing_action"),
+    boolExpr (← reqBool j "ambient_credential_used"),
+    boolExpr (← reqBool j "anti_csrf_missing_or_bypassed"),
+    boolExpr (← reqBool j "causes_funds_privilege_or_takeover_impact")
+  ]
+
+private def encodePathTraversal (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``PathTraversalEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "attacker_controls_path"),
+    boolExpr (← optBoolDef j "uses_relative_dot_dot" false),
+    boolExpr (← optBoolDef j "uses_absolute_path" false),
+    boolExpr (← reqBool j "escapes_intended_root"),
+    boolExpr (← reqBool j "normalization_missing_or_bypassed"),
+    boolExpr (← reqBool j "reaches_file_op")
+  ]
+
+private def encodeCommandInjection (j : Json) : Except String Expr := do
+  return mkAppN (mkConst ``CommandInjectionEvidence.mk) #[
+    boolExpr (← reqBool j "in_scope"),
+    boolExpr (← reqBool j "attacker_controlled"),
+    boolExpr (← optBoolDef j "is_os_shell_command" true),
+    boolExpr (← reqBool j "reaches_command_sink"),
+    boolExpr (← reqBool j "breaks_command_structure"),
+    boolExpr (← reqBool j "neutralization_missing_or_bypassed")
+  ]
+
 /-! ### 完整规则注册表 -/
 
 def registry : List RuleSpec := [
@@ -865,7 +910,7 @@ def registry : List RuleSpec := [
     lifts := [{ parentId := "CWE-404", liftThm := ``lift_df_to_memLifecycle }] },
 
   { id := "mech.injection"
-    aliases := ["injection", "CWE-89", "CWE-78"]
+    aliases := ["injection", "CWE-89"]
     mode := .decidable
     checkFn := ``checkInjection
     soundThm := ``checkInjection_sound
@@ -1003,7 +1048,64 @@ def registry : List RuleSpec := [
     diagnose := fun j =>
       match parseSeverityClaim j with
       | .ok sc => diagnoseSeverityFailures sc
-      | .error _ => [] }
+      | .error _ => [] },
+
+  { id := "CWE-306"
+    aliases := ["auth.missing"]
+    mode := .decidable
+    checkFn := ``checkMissingCriticalAuth
+    soundThm := ``checkMissingCriticalAuth_sound
+    encode := encodeAuth
+    lifts := [{ parentId := "CWE-287", liftThm := ``lift_306_to_287 }] },
+
+  { id := "CWE-287"
+    aliases := ["auth.improper"]
+    mode := .decidable
+    checkFn := ``checkImproperAuth
+    soundThm := ``checkImproperAuth_sound
+    encode := encodeAuth },
+
+  { id := "CWE-352"
+    aliases := ["csrf"]
+    mode := .decidable
+    checkFn := ``checkCsrf
+    soundThm := ``checkCsrf_sound
+    encode := encodeCsrf },
+
+  { id := "CWE-23"
+    aliases := ["path-traversal.relative"]
+    mode := .decidable
+    checkFn := ``checkRelativePathTraversal
+    soundThm := ``checkRelativePathTraversal_sound
+    encode := encodePathTraversal
+    lifts := [{ parentId := "CWE-22", liftThm := ``lift_23_to_22 }] },
+
+  { id := "CWE-36"
+    aliases := ["path-traversal.absolute"]
+    mode := .decidable
+    checkFn := ``checkAbsolutePathTraversal
+    soundThm := ``checkAbsolutePathTraversal_sound
+    encode := encodePathTraversal
+    lifts := [{ parentId := "CWE-22", liftThm := ``lift_36_to_22 }] },
+
+  { id := "CWE-78"
+    aliases := ["os-command-injection"]
+    mode := .decidable
+    checkFn := ``checkOsCommandInjection
+    soundThm := ``checkOsCommandInjection_sound
+    encode := encodeCommandInjection
+    lifts := [
+      { parentId := "CWE-77", liftThm := ``lift_78_to_77 },
+      { parentId := "CWE-74", liftThm := ``lift_77_to_74 }
+    ] },
+
+  { id := "CWE-77"
+    aliases := ["command-injection"]
+    mode := .decidable
+    checkFn := ``checkCommandInjection
+    soundThm := ``checkCommandInjection_sound
+    encode := encodeCommandInjection
+    lifts := [{ parentId := "CWE-74", liftThm := ``lift_77_to_74 }] }
 ]
 
 /-- 按主 ID 或别名查找验证规则。 -/
