@@ -9,10 +9,12 @@ import DeepSonarVulnology.Domains.OpenHarmony
 import DeepSonarVulnology.Domains.Chrome
 import DeepSonarVulnology.Domains.Database
 import DeepSonarVulnology.Domains.Mobile
+import DeepSonarVulnology.Domains.SeverityMatrix
 import DeepSonarVulnology.Mechanisms.MemoryBounds
 import DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 import DeepSonarVulnology.Mechanisms.TraceLifecycle
 import DeepSonarVulnology.Mechanisms.CoreEight
+import DeepSonarVulnology.Mechanisms.WebExtensions
 import DeepSonarVulnology.Mechanisms.UnifiedFinding
 import DeepSonarVulnologyTests.Assert
 
@@ -27,10 +29,12 @@ open DeepSonarVulnology.Domains.OpenHarmony
 open DeepSonarVulnology.Domains.Chrome
 open DeepSonarVulnology.Domains.Database
 open DeepSonarVulnology.Domains.Mobile
+open DeepSonarVulnology.Domains.SeverityMatrix
 open DeepSonarVulnology.Mechanisms.MemoryBounds
 open DeepSonarVulnology.Mechanisms.ArithmeticOverflow
 open DeepSonarVulnology.Mechanisms.TraceLifecycle
 open DeepSonarVulnology.Mechanisms.CoreEight
+open DeepSonarVulnology.Mechanisms.WebExtensions
 open DeepSonarVulnology.Mechanisms.UnifiedFinding
 
 /-! ### 1. 公理审计（必须全部仅依赖标准公理） -/
@@ -57,6 +61,20 @@ open DeepSonarVulnology.Mechanisms.UnifiedFinding
 #check_clean_axioms checkAuthz_sound
 #check_clean_axioms unabusable_credential_never_secrets
 #check_clean_axioms checkFormalFinding_sound
+#check_clean_axioms checkClientSide_sound
+#check_clean_axioms openRedirect_no_exfil_blocks_clientSide
+#check_clean_axioms checkLogicFlaw_sound
+#check_clean_axioms checkLogicReplayWitness_sound
+#check_clean_axioms checkAiAgent_sound
+#check_clean_axioms aiAgent_execSink_routes_to_rce
+#check_clean_axioms checkComponent_sound
+#check_clean_axioms sbom_or_versionOnly_blocks_component
+#check_clean_axioms checkCloudNative_sound
+#check_clean_axioms checkCrypto_sound
+#check_clean_axioms unaccepted_forgery_blocks_crypto
+#check_clean_axioms checkSeverityClaim_sound
+#check_clean_axioms exactDuplicate_blocks_severityClaim
+#check_clean_axioms unreratedRegression_blocks_severityClaim
 
 /-! ### 2. 正例证明测试 -/
 
@@ -204,5 +222,97 @@ expect_proof_error
   theorem overclaim_non_triggering_uaf :
       UafVulnerable { inScope := true, events := [.alloc, .useObj, .freeObj] } :=
     fromWitnessTrue checkUafWitness_sound _ rfl
+
+-- 开放重定向凭据未离开原域不得通过 client-side 高危外带
+expect_proof_error
+  theorem overclaim_open_redirect_no_exfil :
+      ClientSideHolds {
+        inScope := true
+        kind := .openRedirect
+        attackerControlledContext := true
+        reachesOtherUserSession := true
+        stealsCredOrCrossOriginExecOrSensitiveAction := true
+        credentialLeftOrigin := false
+        chainsToScriptExec := false
+        droveSensitiveAction := false
+      } :=
+    fromCheckTrue checkClientSide_sound _ rfl
+
+-- A7 到达服务端执行 sink 不得归入 ai-agent（必须路由至 rce）
+expect_proof_error
+  theorem overclaim_ai_agent_exec_sink_wrong_class :
+      AiAgentHolds {
+        inScope := true
+        controlsContextOrToolChannel := true
+        boundaryCheckMissing := true
+        gainsUnauthorizedDataCredOrAction := true
+        textEchoOnly := false
+        selfSessionJailbreakOnly := false
+        reachesServerExecSink := true
+      } :=
+    fromCheckTrue checkAiAgent_sound _ rfl
+
+-- 仅版本号/SBOM 清单不得成立为 component 漏洞
+expect_proof_error
+  theorem overclaim_component_sbom_only :
+      ComponentHolds {
+        inScope := true
+        reachableInDeployment := true
+        realisticPreconditions := true
+        targetUnpatched := true
+        notSbomOrVersionOnly := false
+        isSupplyChainPkg := false
+        supplyChainCodeExecuted := false
+      } :=
+    fromCheckTrue checkComponent_sound _ rfl
+
+-- 设计公开数据即使全量导出（fullDump）也不得声明高危
+expect_proof_error
+  theorem overclaim_designed_public_full_dump :
+      SeverityClaimValid {
+        claimedSeverity := .high
+        designedPublic := true
+        unauthorizedAccessEstablished := true
+        scale := .fullDump
+        sensitivity := .high
+        lowFullDumpExtraImpact := false
+        env := .prod
+        chainTerminalSeverity := none
+        chainTerminalProven := false
+        isRegressionBypass := false
+        regressionReRatedByActualImpact := true
+        isExactDuplicate := false
+      } :=
+    fromCheckTrue checkSeverityClaim_sound _ rfl
+
+-- ADJ-B2 完全重复不得作为独立 Finding 通过严重度门禁
+expect_proof_error
+  theorem overclaim_exact_duplicate_severity :
+      SeverityClaimValid {
+        claimedSeverity := .critical
+        designedPublic := false
+        unauthorizedAccessEstablished := true
+        scale := .fullDump
+        sensitivity := .high
+        lowFullDumpExtraImpact := false
+        env := .prod
+        chainTerminalSeverity := none
+        chainTerminalProven := false
+        isRegressionBypass := false
+        regressionReRatedByActualImpact := true
+        isExactDuplicate := true
+      } :=
+    fromCheckTrue checkSeverityClaim_sound _ rfl
+
+-- 业务配额重放见证正例
+theorem sample_logic_replay_proved :
+    LogicReplayVulnerable {
+      inScope := true
+      initialQuota := 100
+      events := [.consume 60, .consume 60]
+    } :=
+  fromWitnessTrue checkLogicReplayWitness_sound _ rfl
+
+#check_clean_axioms sample_logic_replay_proved
 
 end DeepSonarVulnologyTests.Proofs

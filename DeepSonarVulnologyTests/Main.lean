@@ -590,5 +590,162 @@ def main : IO UInt32 := do
     ])
   ]) "rejected" (expectedFailGate := some "SourceBinding.verification_failed")
 
+  -- 9. 六类 Web 扩展机理与严重度矩阵/调整条款端到端内核测试
+  st ← runCase env baseDir st "mech.client_side.open_redirect_exfil_proved" (Json.mkObj [
+    ("rule", .str "mech.client-side"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("kind", .str "open_redirect"),
+      ("attacker_controlled_context", .bool true), ("reaches_other_user_session", .bool true),
+      ("steals_cred_or_cross_origin_exec_or_sensitive_action", .bool true),
+      ("credential_left_origin", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.client_side.open_redirect_no_exfil_rejected" (Json.mkObj [
+    ("rule", .str "mech.client-side"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("kind", .str "open_redirect"),
+      ("attacker_controlled_context", .bool true), ("reaches_other_user_session", .bool true),
+      ("steals_cred_or_cross_origin_exec_or_sensitive_action", .bool true),
+      ("credential_left_origin", .bool false), ("chains_to_script_exec", .bool false)
+    ])
+  ]) "rejected"
+
+  st ← runCase env baseDir st "mech.logic_flaw_proved" (Json.mkObj [
+    ("rule", .str "mech.logic-flaw"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("server_rule_bypassed", .bool true),
+      ("independent_of_missing_authz", .bool true),
+      ("grants_unauthorized_value_or_state", .bool true), ("reproducible_outcome", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.logic_replay.double_redeem_proved" (Json.mkObj [
+    ("rule", .str "mech.logic-replay"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("initial_quota", .num 100),
+      ("events", Json.arr #[
+        Json.mkObj [("kind", .str "redeem_once"), ("token_id", .num 42)],
+        Json.mkObj [("kind", .str "redeem_once"), ("token_id", .num 42)]
+      ])
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.logic_replay.cannot_prove_safe" (Json.mkObj [
+    ("rule", .str "mech.logic-replay"),
+    ("expect", .str "safe"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("initial_quota", .num 100),
+      ("events", Json.arr #[])
+    ])
+  ]) "rejected" (expectedFailGate := some "Witness.cannot_prove_safety_from_single_trace")
+
+  st ← runCase env baseDir st "mech.ai_agent.cross_tenant_proved" (Json.mkObj [
+    ("rule", .str "mech.ai-agent"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("controls_context_or_tool_channel", .bool true),
+      ("boundary_check_missing", .bool true), ("gains_unauthorized_data_cred_or_action", .bool true),
+      ("text_echo_only", .bool false), ("self_session_jailbreak_only", .bool false),
+      ("reaches_server_exec_sink", .bool false)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.ai_agent.a7_exec_sink_rejected_route_rce" (Json.mkObj [
+    ("rule", .str "mech.ai-agent"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("controls_context_or_tool_channel", .bool true),
+      ("boundary_check_missing", .bool true), ("gains_unauthorized_data_cred_or_action", .bool true),
+      ("reaches_server_exec_sink", .bool true)
+    ])
+  ]) "rejected" (expectedFailGate := some "AiAgent.A7_reaches_server_exec_sink_must_route_to_rce")
+
+  st ← runCase env baseDir st "mech.component.reachable_cve_proved" (Json.mkObj [
+    ("rule", .str "mech.component"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("reachable_in_deployment", .bool true),
+      ("realistic_preconditions", .bool true), ("target_unpatched", .bool true),
+      ("not_sbom_or_version_only", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.component.supply_chain_not_executed_rejected" (Json.mkObj [
+    ("rule", .str "mech.component"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("reachable_in_deployment", .bool true),
+      ("realistic_preconditions", .bool true), ("target_unpatched", .bool true),
+      ("not_sbom_or_version_only", .bool true),
+      ("is_supply_chain_pkg", .bool true), ("supply_chain_code_executed", .bool false)
+    ])
+  ]) "rejected"
+
+  st ← runCase env baseDir st "mech.cloud_native_proved" (Json.mkObj [
+    ("rule", .str "mech.cloud-native"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("not_designed_public", .bool true),
+      ("not_already_cloud_admin", .bool true), ("isolation_or_policy_broken", .bool true),
+      ("gains_cross_boundary_access_or_exec", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.crypto.forged_accepted_proved" (Json.mkObj [
+    ("rule", .str "mech.crypto"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("trusted_authenticity_or_integrity_check", .bool true),
+      ("check_missing_bypassable_or_malleable", .bool true),
+      ("forged_data_accepted_by_system", .bool true), ("realistic_attacker_model", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.crypto.unaccepted_forgery_rejected" (Json.mkObj [
+    ("rule", .str "mech.crypto"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("trusted_authenticity_or_integrity_check", .bool true),
+      ("check_missing_bypassable_or_malleable", .bool true),
+      ("forged_data_accepted_by_system", .bool false), ("realistic_attacker_model", .bool true)
+    ])
+  ]) "rejected"
+
+  st ← runCase env baseDir st "severity.matrix.full_dump_high_critical_proved" (Json.mkObj [
+    ("rule", .str "severity.matrix"),
+    ("evidence", Json.mkObj [
+      ("claimed_severity", .str "critical"), ("designed_public", .bool false),
+      ("unauthorized_access_established", .bool true),
+      ("data_scale", .str "full_dump"), ("data_sensitivity", .str "high"),
+      ("environment", .str "prod")
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "severity.matrix.designed_public_full_dump_rejected" (Json.mkObj [
+    ("rule", .str "severity.matrix"),
+    ("evidence", Json.mkObj [
+      ("claimed_severity", .str "high"), ("designed_public", .bool true),
+      ("unauthorized_access_established", .bool true),
+      ("data_scale", .str "full_dump"), ("data_sensitivity", .str "high"),
+      ("environment", .str "prod")
+    ])
+  ]) "rejected" (expectedFailGate := some "SeverityMatrix.designed_public_data_is_none")
+
+  st ← runCase env baseDir st "severity.matrix.adj_b1_unrerated_regression_rejected" (Json.mkObj [
+    ("rule", .str "severity.matrix"),
+    ("evidence", Json.mkObj [
+      ("claimed_severity", .str "high"), ("designed_public", .bool false),
+      ("unauthorized_access_established", .bool true),
+      ("data_scale", .str "enumerable"), ("data_sensitivity", .str "high"),
+      ("environment", .str "prod"),
+      ("is_regression_bypass", .bool true), ("regression_rerated_by_actual_impact", .bool false)
+    ])
+  ]) "rejected" (expectedFailGate := some "ADJ_B1.regression_must_rerate_by_actual_impact")
+
+  st ← runCase env baseDir st "severity.matrix.adj_c1_unproven_terminal_caps_at_high" (Json.mkObj [
+    ("rule", .str "severity.matrix"),
+    ("evidence", Json.mkObj [
+      ("claimed_severity", .str "critical"), ("designed_public", .bool false),
+      ("unauthorized_access_established", .bool true),
+      ("data_scale", .str "single"), ("data_sensitivity", .str "medium"),
+      ("environment", .str "prod"),
+      ("chain_terminal_severity", .str "critical"), ("chain_terminal_proven", .bool false)
+    ])
+  ]) "rejected" (expectedFailGate := some "SeverityMatrix.overclaimed_severity_exceeds_matrix_and_adj_cap")
+
   IO.println s!"DeepSonarVulnology 测试完成: 通过 {st.passed} 项，失败 {st.failed} 项"
   return if st.failed == 0 then 0 else 1
