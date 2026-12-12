@@ -1,0 +1,594 @@
+/-
+  `lake test` 原生测试驱动：
+  1. 编译期导入 `Proofs.lean`（正例定理 + 公理审计 + `expect_proof_error` 过度声明拒绝）
+  2. 执行 NIST FIPS 180-4 SHA-256 向量校验
+  3. 执行覆盖五大域、G1–G5、八类核心机理、数学/轨迹见证与宿主源码绑定的端到端内核验证用例
+-/
+import Lean
+import DeepSonarVulnology.Core.Sha256
+import DeepSonarVulnology.Runner.Kernel
+import DeepSonarVulnologyTests.Proofs
+
+open Lean
+open DeepSonarVulnology.Core.Sha256
+open DeepSonarVulnology.Runner
+
+private def validClaimJson : Json := Json.mkObj [
+  ("g1", Json.mkObj [
+    ("attacker_in_threat_model", .bool true),
+    ("no_extra_high_privilege", .bool true),
+    ("no_non_default_switch", .bool true),
+    ("no_unproven_second_bug", .bool true),
+    ("present_in_shipping_channel", .bool true)
+  ]),
+  ("g2", Json.mkObj [
+    ("attacker_controlled_input", .bool true),
+    ("every_hop_reachable", .bool true)
+  ]),
+  ("g3", Json.mkObj [
+    ("callee_check_ruled_out", .bool true),
+    ("platform_mechanism_ruled_out", .bool true),
+    ("caller_whitelist_ruled_out", .bool true),
+    ("victim_secondary_check_ruled_out", .bool true),
+    ("upstream_fix_ruled_out", .bool true)
+  ]),
+  ("g4", Json.mkObj [
+    ("concrete_victim", .bool true),
+    ("default_config_hit", .bool true),
+    ("real_observed_outcome", .bool true),
+    ("weak_signal_only", .bool false),
+    ("self_harm_only", .bool false)
+  ]),
+  ("g5", Json.mkObj [
+    ("revision_pinned", .bool true),
+    ("source_binding_verified", .bool true),
+    ("target_branch_verified", .bool true)
+  ])
+]
+
+private def validWebGateJson (envStr : String := "prod") : Json := Json.mkObj [
+  ("valid_threat_role", .bool true),
+  ("impact_exceeds_existing_capability", .bool true),
+  ("not_self_harm", .bool true),
+  ("not_third_party_owned", .bool true),
+  ("scope", .str "in_scope"),
+  ("unlisted_justified", .bool false),
+  ("environment", .str envStr),
+  ("has_observable_security_impact", .bool true),
+  ("not_excluded_category", .bool true)
+]
+
+private def validOhGateJson (repoKind : String := "first_party_listed") (active : Bool := true) : Json :=
+  Json.mkObj [
+    ("repo_kind", .str repoKind),
+    ("third_party_default_e2e", .bool false),
+    ("active_public_release", .bool active),
+    ("remote_or_third_party_hap", .bool true),
+    ("no_system_or_root_prereq", .bool true),
+    ("no_dev_mode_or_unlocked_bl", .bool true),
+    ("standard_system_default_path", .bool true),
+    ("selinux_seccomp_reachable", .bool true),
+    ("impact_exceeds_existing_capability", .bool true),
+    ("chain_closed_with_repro", .bool true)
+  ]
+
+private def validChromeGateJson (notMiraclePtr : Bool := true) (notSiteIsoErr : Bool := true) : Json :=
+  Json.mkObj [
+    ("in_chrome_scope", .bool true),
+    ("not_pure_ai_jailbreak", .bool true),
+    ("target_process", .str "renderer"),
+    ("sandbox_classified_by_weakest_platform", .bool true),
+    ("not_misclassified_site_isolation", .bool notSiteIsoErr),
+    ("shipping_channel_reachable", .bool true),
+    ("no_unsafe_or_single_process_flag", .bool true),
+    ("not_miracle_ptr_protected", .bool notMiraclePtr),
+    ("not_crash_only", .bool true),
+    ("impact_exceeds_existing_capability", .bool true),
+    ("repro_meets_official_harness", .bool true)
+  ]
+
+private def validDbGateJson (noExp : Bool := true) (vrt : String := "P2") : Json :=
+  Json.mkObj [
+    ("in_db_scope", .bool true),
+    ("server_component_or_cross_tenant_cloud", .bool true),
+    ("not_self_harm", .bool true),
+    ("latest_release_unpatched", .bool true),
+    ("ci_release_build_not_debug", .bool true),
+    ("no_experimental_flags", .bool noExp),
+    ("not_crash_only", .bool true),
+    ("impact_exceeds_existing_capability", .bool true),
+    ("vrt", .str vrt),
+    ("minimal_repro_ready", .bool true)
+  ]
+
+private def validMobileGateJson (notInv1 : Bool := true) (notInv26 : Bool := true) : Json :=
+  Json.mkObj [
+    ("in_mobile_app_scope", .bool true),
+    ("not_self_harm", .bool true),
+    ("latest_official_release_build", .bool true),
+    ("no_root_or_jailbreak_required", .bool true),
+    ("no_user_disabled_protection", .bool true),
+    ("not_local_crash_or_dos_only", .bool notInv1),
+    ("not_exported_surface_only", .bool notInv26),
+    ("impact_exceeds_existing_capability", .bool true),
+    ("minimal_repro_ready", .bool true)
+  ]
+
+private def getStrField (j : Json) (k : String) : String :=
+  match j.getObjValAs? String k with
+  | .ok s => s
+  | .error _ => ""
+
+private def getStrListField (j : Json) (k : String) : List String :=
+  match j.getObjVal? k with
+  | .ok (.arr arr) =>
+    arr.toList.filterMap fun item =>
+      match item with
+      | .str s => some s
+      | _ => none
+  | _ => []
+
+private structure CaseResult where
+  passed : Nat := 0
+  failed : Nat := 0
+
+private def assertEq (st : CaseResult) (name : String) (actual expected : String) : IO CaseResult := do
+  if actual == expected then
+    return { st with passed := st.passed + 1 }
+  else
+    IO.eprintln s!"[FAIL] {name}: 期望 '{expected}'，实测 '{actual}'"
+    return { st with failed := st.failed + 1 }
+
+private def assertContains (st : CaseResult) (name : String) (xs : List String) (needle : String) : IO CaseResult := do
+  if xs.contains needle then
+    return { st with passed := st.passed + 1 }
+  else
+    IO.eprintln s!"[FAIL] {name}: 列表 {xs} 未包含 '{needle}'"
+    return { st with failed := st.failed + 1 }
+
+private def runCase
+    (env : Environment) (baseDir : System.FilePath) (st : CaseResult)
+    (name : String) (req : Json) (expectedVerdict : String)
+    (expectedLift : Option String := none)
+    (expectedFailGate : Option String := none)
+    (expectedClaimState : Option String := none) : IO CaseResult := do
+  let resp ← verifyRequest env baseDir req
+  let mut cur ← assertEq st s!"{name}.verdict" (getStrField resp "verdict") expectedVerdict
+  if let some lift := expectedLift then
+    cur ← assertContains cur s!"{name}.lift" (getStrListField resp "lifted_parents") lift
+  if let some fg := expectedFailGate then
+    cur ← assertContains cur s!"{name}.failed_gate" (getStrListField resp "failed_gates") fg
+  if let some cs := expectedClaimState then
+    cur ← assertEq cur s!"{name}.claim_state" (getStrField resp "claim_state") cs
+  return cur
+
+def main : IO UInt32 := do
+  let mut st : CaseResult := {}
+
+  -- 1. SHA-256 NIST FIPS 180-4 向量测试
+  st ← assertEq st "sha256.empty"
+    (digestString "")
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  st ← assertEq st "sha256.abc"
+    (digestString "abc")
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  st ← assertEq st "sha256.448bit"
+    (digestString "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+
+  -- 2. 加载进程内 Lean 4 内核环境
+  let dirs ← resolveOleanDirs none
+  let env ← loadKernelEnv dirs
+  let baseDir := System.FilePath.mk "."
+
+  -- 3. Web 域统一 Finding 测试（ch_only / program_table / ADJ-E2 / ADJ-E3 / confidence=low）
+  st ← runCase env baseDir st "web.critical.ch_only" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "web"),
+      ("domain_gate", validWebGateJson "prod"),
+      ("severity", .str "critical"),
+      ("confidence", .str "high"),
+      ("report_policy", .str "ch_only")
+    ])
+  ]) "proved" (expectedClaimState := some "established")
+
+  st ← runCase env baseDir st "web.medium.ch_only.rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "web"),
+      ("domain_gate", validWebGateJson "prod"),
+      ("severity", .str "medium"),
+      ("confidence", .str "high"),
+      ("report_policy", .str "ch_only")
+    ])
+  ]) "rejected" (expectedFailGate := some "Policy.web_ch_only_rejects_medium_low")
+
+  st ← runCase env baseDir st "web.medium.program_table.proved" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "web"),
+      ("domain_gate", validWebGateJson "prod"),
+      ("severity", .str "medium"),
+      ("confidence", .str "medium"),
+      ("report_policy", .str "program_table")
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "web.adj_e2_downgrade_high_to_medium_rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "web"),
+      ("domain_gate", validWebGateJson "preprod_mocked"),
+      ("severity", .str "high"),
+      ("confidence", .str "high"),
+      ("report_policy", .str "ch_only")
+    ])
+  ]) "rejected" (expectedFailGate := some "Policy.web_ch_only_rejects_medium_low")
+
+  st ← runCase env baseDir st "web.adj_e3_local_dev_rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "web"),
+      ("domain_gate", validWebGateJson "local_dev_only"),
+      ("severity", .str "critical"),
+      ("confidence", .str "high")
+    ])
+  ]) "rejected" (expectedFailGate := some "Web.GateE.ADJ_E3_local_dev_only")
+
+  st ← runCase env baseDir st "policy.low_confidence_rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "web"),
+      ("domain_gate", validWebGateJson "prod"),
+      ("severity", .str "critical"),
+      ("confidence", .str "low")
+    ])
+  ]) "rejected" (expectedFailGate := some "Policy.confidence_low_forbidden")
+
+  -- 4. 跨域 G1–G5 算术区间、变换方向与三态分类测试
+  st ← runCase env baseDir st "claim.g2.arithmetic_overlap" (Json.mkObj [
+    ("rule", .str "claim.gates"),
+    ("evidence", Json.mkObj [
+      ("g1", validClaimJson.getObjValD "g1"),
+      ("g2", Json.mkObj [
+        ("attacker_controlled_input", .bool true),
+        ("every_hop_reachable", .bool true),
+        ("arithmetic_trigger", Json.mkObj [("lo", .num 100), ("hi", .num 500)]),
+        ("arithmetic_impl_bound", Json.mkObj [("lo", .num 0), ("hi", .num 256)]),
+        ("transform_direction", .str "larger")
+      ]),
+      ("g3", validClaimJson.getObjValD "g3"),
+      ("g4", validClaimJson.getObjValD "g4"),
+      ("g5", validClaimJson.getObjValD "g5")
+    ])
+  ]) "proved" (expectedClaimState := some "established")
+
+  st ← runCase env baseDir st "claim.g2.arithmetic_disjoint_rejected" (Json.mkObj [
+    ("rule", .str "claim.gates"),
+    ("evidence", Json.mkObj [
+      ("g1", validClaimJson.getObjValD "g1"),
+      ("g2", Json.mkObj [
+        ("attacker_controlled_input", .bool true),
+        ("every_hop_reachable", .bool true),
+        ("arithmetic_trigger", Json.mkObj [("lo", .num 1000), ("hi", .num 2000)]),
+        ("arithmetic_impl_bound", Json.mkObj [("lo", .num 0), ("hi", .num 256)])
+      ]),
+      ("g3", validClaimJson.getObjValD "g3"),
+      ("g4", validClaimJson.getObjValD "g4"),
+      ("g5", validClaimJson.getObjValD "g5")
+    ])
+  ]) "rejected" (expectedFailGate := some "G2.arithmetic_interval_disjoint_or_incomplete")
+
+  st ← runCase env baseDir st "claim.informational_fact_state" (Json.mkObj [
+    ("rule", .str "claim.gates"),
+    ("evidence", Json.mkObj [
+      ("g1", validClaimJson.getObjValD "g1"),
+      ("g2", validClaimJson.getObjValD "g2"),
+      ("g3", validClaimJson.getObjValD "g3"),
+      ("g4", validClaimJson.getObjValD "g4"),
+      ("g5", validClaimJson.getObjValD "g5"),
+      ("confirmed_read_only", .bool true),
+      ("confirmed_public_content", .bool true),
+      ("confirmed_no_security_impact", .bool true)
+    ])
+  ]) "rejected" (expectedClaimState := some "informational_fact")
+
+  -- 5. 四大专项域（OH / Chrome / DB / Mobile）正反例测试
+  st ← runCase env baseDir st "oh.first_party_low_proved" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "openharmony"),
+      ("domain_gate", validOhGateJson "first_party_listed" true),
+      ("severity", .str "low"),
+      ("confidence", .str "high")
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "oh.vendor_and_stale_rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "openharmony"),
+      ("domain_gate", validOhGateJson "vendor_or_board" false),
+      ("severity", .str "high"),
+      ("confidence", .str "high")
+    ])
+  ]) "rejected" (expectedFailGate := some "OH.GateS.ineligible_repo_kind")
+
+  st ← runCase env baseDir st "chrome.valid_s1_proved" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "chrome"),
+      ("domain_gate", validChromeGateJson true true),
+      ("severity", .str "high"),
+      ("confidence", .str "high")
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "chrome.miracleptr_protected_rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "chrome"),
+      ("domain_gate", validChromeGateJson false true),
+      ("severity", .str "high"),
+      ("confidence", .str "high")
+    ])
+  ]) "rejected" (expectedFailGate := some "Chrome.GateC.MiraclePtr_PROTECTED")
+
+  st ← runCase env baseDir st "db.valid_p2_proved" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "database"),
+      ("domain_gate", validDbGateJson true "P2"),
+      ("severity", .str "high"),
+      ("confidence", .str "high")
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "db.experimental_and_p5_rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "database"),
+      ("domain_gate", validDbGateJson false "P5"),
+      ("severity", .str "low"),
+      ("confidence", .str "high")
+    ])
+  ]) "rejected" (expectedFailGate := some "DB.GateE.requires_experimental_flag")
+
+  st ← runCase env baseDir st "mobile.valid_medium_proved" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "mobile"),
+      ("domain_gate", validMobileGateJson true true),
+      ("severity", .str "medium"),
+      ("confidence", .str "high")
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mobile.inv26_surface_only_rejected" (Json.mkObj [
+    ("rule", .str "finding.gate"),
+    ("evidence", Json.mkObj [
+      ("claim", validClaimJson),
+      ("domain", .str "mobile"),
+      ("domain_gate", validMobileGateJson true false),
+      ("severity", .str "high"),
+      ("confidence", .str "high")
+    ])
+  ]) "rejected" (expectedFailGate := some "Mobile.GateC.INV26_surface_only_without_sink")
+
+  -- 6. 数学边界、算术溢出与轨迹见证测试
+  st ← runCase env baseDir st "cwe125.oob_read_lifts_119" (Json.mkObj [
+    ("cwe", .str "CWE-125"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("extent", .num 16), ("offset", .num 16), ("op", .str "read")
+    ])
+  ]) "proved" (expectedLift := some "CWE-119")
+
+  st ← runCase env baseDir st "cwe787.negative_offset_lifts_119" (Json.mkObj [
+    ("cwe", .str "CWE-787"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("extent", .num 16), ("offset", .num (-1)), ("op", .str "write")
+    ])
+  ]) "proved" (expectedLift := some "CWE-119")
+
+  st ← runCase env baseDir st "cwe125.in_bounds_safe" (Json.mkObj [
+    ("cwe", .str "CWE-125"),
+    ("expect", .str "safe"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("extent", .num 16), ("offset", .num 15), ("op", .str "read")
+    ])
+  ]) "safe"
+
+  st ← runCase env baseDir st "cwe190.arithmetic_lifts_682" (Json.mkObj [
+    ("cwe", .str "CWE-190"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true),
+      ("trigger_range", Json.mkObj [("lo", .num 65536), ("hi", .num 131072)]),
+      ("impl_bound", Json.mkObj [("lo", .num 0), ("hi", .num 100000)]),
+      ("direction", .str "larger"),
+      ("reaches_security_sink", .bool true)
+    ])
+  ]) "proved" (expectedLift := some "CWE-682")
+
+  st ← runCase env baseDir st "cwe362.race_witness_proved" (Json.mkObj [
+    ("cwe", .str "CWE-362"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true),
+      ("shared_resource", .bool true),
+      ("requires_exclusive_window", .bool true),
+      ("events", Json.arr #[
+        Json.mkObj [("kind", .str "enter_exclusive"), ("actor", .num 1)],
+        Json.mkObj [("kind", .str "modify"), ("actor", .num 2)],
+        Json.mkObj [("kind", .str "exit_exclusive"), ("actor", .num 1)]
+      ])
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "cwe362.witness_cannot_prove_safe" (Json.mkObj [
+    ("cwe", .str "CWE-362"),
+    ("expect", .str "safe"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true),
+      ("shared_resource", .bool true),
+      ("requires_exclusive_window", .bool true),
+      ("events", Json.arr #[])
+    ])
+  ]) "rejected" (expectedFailGate := some "Witness.cannot_prove_safety_from_single_trace")
+
+  st ← runCase env baseDir st "cwe416.uaf_witness_lifts_404" (Json.mkObj [
+    ("cwe", .str "CWE-416"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true),
+      ("events", Json.arr #[.str "alloc", .str "free", .str "use"])
+    ])
+  ]) "proved" (expectedLift := some "CWE-404")
+
+  st ← runCase env baseDir st "cwe415.double_free_witness_lifts_404" (Json.mkObj [
+    ("cwe", .str "CWE-415"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true),
+      ("events", Json.arr #[.str "alloc", .str "free", .str "free"])
+    ])
+  ]) "proved" (expectedLift := some "CWE-404")
+
+  -- 7. 八类通用机理测试
+  st ← runCase env baseDir st "mech.injection_lifts_74" (Json.mkObj [
+    ("rule", .str "mech.injection"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("kind", .str "sql"),
+      ("attacker_controlled", .bool true), ("reaches_interpreter_sink", .bool true),
+      ("breaks_intended_structure", .bool true), ("neutralization_missing_or_bypassed", .bool true)
+    ])
+  ]) "proved" (expectedLift := some "CWE-74")
+
+  st ← runCase env baseDir st "mech.rce.relay_uncorroborated_rejected" (Json.mkObj [
+    ("rule", .str "mech.rce"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controlled", .bool true),
+      ("reaches_exec_sink", .bool true), ("via_relay", .bool true),
+      ("relay_corroborated", .bool false), ("executes_attacker_payload", .bool true)
+    ])
+  ]) "rejected"
+
+  st ← runCase env baseDir st "mech.rce.relay_corroborated_proved" (Json.mkObj [
+    ("rule", .str "mech.rce"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controlled", .bool true),
+      ("reaches_exec_sink", .bool true), ("via_relay", .bool true),
+      ("relay_corroborated", .bool true), ("executes_attacker_payload", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "cwe862.missing_authz_lifts_285_284" (Json.mkObj [
+    ("cwe", .str "CWE-862"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("authorization_required", .bool true),
+      ("intended_authorized", .bool false), ("check_performed", .null),
+      ("exceeds_assigned_role", .bool true), ("effective_action_occurred", .bool true)
+    ])
+  ]) "proved" (expectedLift := some "CWE-284")
+
+  st ← runCase env baseDir st "mech.ssrf_proved" (Json.mkObj [
+    ("rule", .str "mech.ssrf"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controls_target", .bool true),
+      ("server_issues_outbound_request", .bool true),
+      ("crosses_internal_or_metadata_boundary", .bool true),
+      ("has_observable_impact_or_sensitive_read", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.deserialization_proved" (Json.mkObj [
+    ("rule", .str "mech.deserialization"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("untrusted_input", .bool true),
+      ("reaches_deserializer", .bool true), ("gadget_chain_reachable", .bool true),
+      ("no_effective_type_allowlist", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.file_access_proved" (Json.mkObj [
+    ("rule", .str "mech.file-access"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controls_path_or_file", .bool true),
+      ("escapes_intended_root_or_writes_exec", .bool true),
+      ("normalization_check_missing_or_bypassed", .bool true),
+      ("reads_sensitive_or_executes", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.xxe_proved" (Json.mkObj [
+    ("rule", .str "mech.xxe"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("attacker_controls_xml", .bool true),
+      ("external_entities_enabled", .bool true), ("reads_file_or_triggers_ssrf", .bool true)
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "mech.secrets_proved" (Json.mkObj [
+    ("rule", .str "mech.secrets"),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("credential_exposed", .bool true),
+      ("credential_valid_and_abusable", .bool true), ("holds_without_missing_authz", .bool true)
+    ])
+  ]) "proved"
+
+  -- 8. 宿主侧源码 SHA-256 与路径穿越核验测试
+  let toolchainBytes ← IO.FS.readBinFile (System.FilePath.mk "lean-toolchain")
+  let toolchainSha := digestHex toolchainBytes
+  st ← runCase env baseDir st "source_binding.valid_sha256" (Json.mkObj [
+    ("cwe", .str "CWE-125"),
+    ("sources", Json.arr #[
+      Json.mkObj [
+        ("path", .str "lean-toolchain"),
+        ("sha256", .str toolchainSha),
+        ("start_byte", .num 0),
+        ("end_byte", .num toolchainBytes.size)
+      ]
+    ]),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("extent", .num 8), ("offset", .num 8), ("op", .str "read")
+    ])
+  ]) "proved"
+
+  st ← runCase env baseDir st "source_binding.tampered_sha256_rejected" (Json.mkObj [
+    ("cwe", .str "CWE-125"),
+    ("sources", Json.arr #[
+      Json.mkObj [
+        ("path", .str "lean-toolchain"),
+        ("sha256", .str "0000000000000000000000000000000000000000000000000000000000000000")
+      ]
+    ]),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("extent", .num 8), ("offset", .num 8), ("op", .str "read")
+    ])
+  ]) "rejected" (expectedFailGate := some "SourceBinding.verification_failed")
+
+  st ← runCase env baseDir st "source_binding.traversal_rejected" (Json.mkObj [
+    ("cwe", .str "CWE-125"),
+    ("sources", Json.arr #[
+      Json.mkObj [
+        ("path", .str "../DeepSonar/LICENSE"),
+        ("sha256", .str toolchainSha)
+      ]
+    ]),
+    ("evidence", Json.mkObj [
+      ("in_scope", .bool true), ("extent", .num 8), ("offset", .num 8), ("op", .str "read")
+    ])
+  ]) "rejected" (expectedFailGate := some "SourceBinding.verification_failed")
+
+  IO.println s!"DeepSonarVulnology 测试完成: 通过 {st.passed} 项，失败 {st.failed} 项"
+  return if st.failed == 0 then 0 else 1
