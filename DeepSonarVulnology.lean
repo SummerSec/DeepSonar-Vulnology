@@ -7,6 +7,7 @@ import DeepSonarVulnology.Core.Sha256
 import DeepSonarVulnology.Theories.TransitionSystem
 import DeepSonarVulnology.Theories.Arithmetic
 import DeepSonarVulnology.Gates.ClaimGates
+import DeepSonarVulnology.Gates.PlatformOracle
 import DeepSonarVulnology.Domains.Policy
 import DeepSonarVulnology.Domains.Web
 import DeepSonarVulnology.Domains.OpenHarmony
