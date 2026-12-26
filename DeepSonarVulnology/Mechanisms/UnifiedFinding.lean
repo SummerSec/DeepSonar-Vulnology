@@ -5,6 +5,7 @@
 -/
 import DeepSonarVulnology.Core.Verify
 import DeepSonarVulnology.Gates.ClaimGates
+import DeepSonarVulnology.Gates.PlatformOracle
 import DeepSonarVulnology.Domains.Policy
 import DeepSonarVulnology.Domains.Web
 import DeepSonarVulnology.Domains.OpenHarmony
@@ -16,6 +17,7 @@ namespace DeepSonarVulnology.Mechanisms.UnifiedFinding
 
 open DeepSonarVulnology.Core
 open DeepSonarVulnology.Gates
+open DeepSonarVulnology.Gates.PlatformOracle
 open DeepSonarVulnology.Domains
 open DeepSonarVulnology.Domains.Web
 open DeepSonarVulnology.Domains.OpenHarmony
@@ -69,14 +71,30 @@ def diagnoseDomainPayloadFailures : DomainGatePayload → List String
   | .database e => diagnoseDbFailures e
   | .mobile e => diagnoseMobileFailures e
 
-/-- 统一 Finding 审核证据包。 -/
+/-- 统一 Finding 审核证据包（可选携带 `platform_verifier` 确定性复现预言机证据）。 -/
 structure UnifiedFindingEvidence where
   claim : ClaimEvidence
   domainGate : DomainGatePayload
   severity : Severity
   confidence : Confidence
   policy : ReportPolicy
+  platformOracle : Option PlatformOracleEvidence := none
   deriving DecidableEq, Repr
+
+/-- 可选平台预言机成立命题：未提供时通过，提供时必须完全满足 `PlatformOracleEstablished`。 -/
+def PlatformOracleHoldsOpt : Option PlatformOracleEvidence → Prop
+  | none => True
+  | some p => PlatformOracleEstablished p
+
+def checkPlatformOracleOpt : Option PlatformOracleEvidence → Bool
+  | none => true
+  | some p => checkPlatformOracle p
+
+theorem checkPlatformOracleOpt_sound (po : Option PlatformOracleEvidence) :
+    checkPlatformOracleOpt po = true ↔ PlatformOracleHoldsOpt po := by
+  cases po with
+  | none => simp [checkPlatformOracleOpt, PlatformOracleHoldsOpt]
+  | some p => exact checkPlatformOracle_sound p
 
 /-- 计算经 Web 环境调整后的生效严重度（其他域保持原始定级）。 -/
 def UnifiedFindingEvidence.effectiveSeverity (e : UnifiedFindingEvidence) : Severity :=
@@ -90,22 +108,24 @@ def UnifiedFindingEvidence.toPolicyEvidence (e : UnifiedFindingEvidence) : Polic
     confidence := e.confidence
     policy := e.policy }
 
-/-- 统一正式 Finding 成立命题：G1–G5 成立 ∧ 域门禁成立 ∧ 报告策略准入。 -/
+/-- 统一正式 Finding 成立命题：G1–G5 成立 ∧ 域门禁成立 ∧ 报告策略准入 ∧ （若提供）平台预言机成立。 -/
 def FormalFindingReportable (e : UnifiedFindingEvidence) : Prop :=
   ClaimEstablished e.claim ∧
   DomainGatePayloadHolds e.domainGate ∧
-  ReportableByPolicy e.toPolicyEvidence
+  ReportableByPolicy e.toPolicyEvidence ∧
+  PlatformOracleHoldsOpt e.platformOracle
 
 def checkFormalFinding (e : UnifiedFindingEvidence) : Bool :=
   checkClaimEstablished e.claim &&
   checkDomainGatePayload e.domainGate &&
-  checkPolicy e.toPolicyEvidence
+  checkPolicy e.toPolicyEvidence &&
+  checkPlatformOracleOpt e.platformOracle
 
 theorem checkFormalFinding_sound (e : UnifiedFindingEvidence) :
     checkFormalFinding e = true ↔ FormalFindingReportable e := by
   simp [checkFormalFinding, FormalFindingReportable,
         checkClaimEstablished_sound, checkDomainGatePayload_sound,
-        checkPolicy_sound, Bool.and_eq_true, and_assoc]
+        checkPolicy_sound, checkPlatformOracleOpt_sound, Bool.and_eq_true, and_assoc]
 
 instance : DecidableClaim UnifiedFindingEvidence FormalFindingReportable where
   eval := checkFormalFinding
@@ -117,10 +137,22 @@ theorem failed_claim_blocks_finding (e : UnifiedFindingEvidence)
   intro h
   exact hFail h.1
 
+/-- 冲突取严定理：携带的平台预言机未通过时，整条 Finding 不得报告。 -/
+theorem failed_platformOracle_blocks_finding (e : UnifiedFindingEvidence) (po : PlatformOracleEvidence)
+    (hPo : e.platformOracle = some po)
+    (hFail : ¬ PlatformOracleEstablished po) : ¬ FormalFindingReportable e := by
+  intro h
+  have hOpt := h.2.2.2
+  rw [hPo] at hOpt
+  exact hFail hOpt
+
 /-- 统一诊断失败门禁列表。 -/
 def diagnoseUnifiedFailures (e : UnifiedFindingEvidence) : List String :=
   diagnoseClaimFailures e.claim ++
   diagnoseDomainPayloadFailures e.domainGate ++
-  diagnosePolicyFailures e.toPolicyEvidence
+  diagnosePolicyFailures e.toPolicyEvidence ++
+  (match e.platformOracle with
+   | none => []
+   | some po => diagnosePlatformOracleFailures po)
 
 end DeepSonarVulnology.Mechanisms.UnifiedFinding
