@@ -3,6 +3,7 @@
 -/
 import DeepSonarVulnology.Core.Audit
 import DeepSonarVulnology.Gates.ClaimGates
+import DeepSonarVulnology.Gates.PlatformOracle
 import DeepSonarVulnology.Domains.Policy
 import DeepSonarVulnology.Domains.Web
 import DeepSonarVulnology.Domains.OpenHarmony
@@ -24,6 +25,7 @@ namespace DeepSonarVulnologyTests.Proofs
 open DeepSonarVulnology.Core
 open DeepSonarVulnology.Theories.Arithmetic
 open DeepSonarVulnology.Gates
+open DeepSonarVulnology.Gates.PlatformOracle
 open DeepSonarVulnology.Domains
 open DeepSonarVulnology.Domains.Web
 open DeepSonarVulnology.Domains.OpenHarmony
@@ -85,6 +87,21 @@ open DeepSonarVulnology.Mechanisms.UnifiedFinding
 #check_clean_axioms checkAbsolutePathTraversal_sound
 #check_clean_axioms checkOsCommandInjection_sound
 #check_clean_axioms checkCommandInjection_sound
+#check_clean_axioms checkPlatformOracle_sound
+#check_clean_axioms unverified_auth_blocks_oracle
+#check_clean_axioms disallowed_replay_blocks_oracle
+#check_clean_axioms missing_control_blocks_oracle
+#check_clean_axioms same_control_command_blocks_oracle
+#check_clean_axioms unanchored_attack_blocks_oracle
+#check_clean_axioms unanchored_control_blocks_oracle
+#check_clean_axioms exit_zero_never_proves_crash
+#check_clean_axioms overlapping_control_exit_blocks_crash
+#check_clean_axioms control_marker_match_blocks_differential
+#check_clean_axioms identical_digest_blocks_differential
+#check_clean_axioms short_oast_token_blocks_oast
+#check_clean_axioms control_receipt_blocks_oast
+#check_clean_axioms control_match_blocks_log_pattern
+#check_clean_axioms failed_platformOracle_blocks_finding
 
 /-! ### 2. 正例证明测试 -/
 
@@ -336,5 +353,204 @@ expect_proof_error
     fromCheckTrue checkCsrf_sound _ rfl
 
 #check_clean_axioms sample_logic_replay_proved
+
+/-! ### 4. 平台确定性复现预言机正例与反作弊过度声明拒绝 -/
+
+private def sampleValidExitCrashOracle : PlatformOracleEvidence := {
+  authorizationVerified := true
+  replayPolicyAllowed := true
+  controlBaselinePresent := true
+  controlCommandDistinct := true
+  attackArtifactAnchored := true
+  controlArtifactAnchored := true
+  oracle := .exitCodeCrash {
+    expectedExitCodes := [139, 134]
+    controlExpectedExitCode := 0
+    attackExitCode := 139
+    controlExitCode := 0
+    requiresCrashSignature := true
+    crashSignatureNonTautological := true
+    attackMatchedSignature := true
+    controlMatchedSignature := false
+  }
+}
+
+private def sampleValidDiffOracle : PlatformOracleEvidence := {
+  authorizationVerified := true
+  replayPolicyAllowed := true
+  controlBaselinePresent := true
+  controlCommandDistinct := true
+  attackArtifactAnchored := true
+  controlArtifactAnchored := true
+  oracle := .differentialResponse {
+    expectedAttackStatus := some 200
+    expectedControlStatus := some 403
+    attackStatus := some 200
+    controlStatus := some 403
+    markerNonTautological := true
+    attackContainsMarker := true
+    controlContainsMarker := false
+    requireDistinctDigest := true
+    digestsDistinct := true
+  }
+}
+
+private def sampleValidOastOracle : PlatformOracleEvidence := {
+  authorizationVerified := true
+  replayPolicyAllowed := true
+  controlBaselinePresent := true
+  controlCommandDistinct := true
+  attackArtifactAnchored := true
+  controlArtifactAnchored := true
+  oracle := .oastReceipt {
+    tokenLength := 16
+    minReceipts := 1
+    attackReceipts := 1
+    requireZeroControl := true
+    controlReceipts := 0
+  }
+}
+
+private def sampleValidLogOracle : PlatformOracleEvidence := {
+  authorizationVerified := true
+  replayPolicyAllowed := true
+  controlBaselinePresent := true
+  controlCommandDistinct := true
+  attackArtifactAnchored := true
+  controlArtifactAnchored := true
+  oracle := .logPattern {
+    patternNonTautological := true
+    attackMatched := true
+    mustNotMatchControl := true
+    controlMatched := false
+  }
+}
+
+theorem sample_oracle_exit_crash_proved :
+    PlatformOracleEstablished sampleValidExitCrashOracle :=
+  fromCheckTrue checkPlatformOracle_sound _ rfl
+
+theorem sample_oracle_diff_proved :
+    PlatformOracleEstablished sampleValidDiffOracle :=
+  fromCheckTrue checkPlatformOracle_sound _ rfl
+
+theorem sample_oracle_oast_proved :
+    PlatformOracleEstablished sampleValidOastOracle :=
+  fromCheckTrue checkPlatformOracle_sound _ rfl
+
+theorem sample_oracle_log_proved :
+    PlatformOracleEstablished sampleValidLogOracle :=
+  fromCheckTrue checkPlatformOracle_sound _ rfl
+
+#check_clean_axioms sample_oracle_exit_crash_proved
+#check_clean_axioms sample_oracle_diff_proved
+#check_clean_axioms sample_oracle_oast_proved
+#check_clean_axioms sample_oracle_log_proved
+
+-- exit_code = 0 永远不得成立为崩溃预言机
+expect_proof_error
+  theorem overclaim_oracle_exit_zero :
+      PlatformOracleEstablished {
+        sampleValidExitCrashOracle with
+        oracle := .exitCodeCrash {
+          expectedExitCodes := [0]
+          controlExpectedExitCode := 1
+          attackExitCode := 0
+          controlExitCode := 1
+          requiresCrashSignature := false
+          crashSignatureNonTautological := false
+          attackMatchedSignature := false
+          controlMatchedSignature := false
+        }
+      } :=
+    fromCheckTrue checkPlatformOracle_sound _ rfl
+
+-- 未通过授权核验不得通过平台预言机
+expect_proof_error
+  theorem overclaim_oracle_unverified_auth :
+      PlatformOracleEstablished {
+        sampleValidExitCrashOracle with authorizationVerified := false
+      } :=
+    fromCheckTrue checkPlatformOracle_sound _ rfl
+
+-- 攻击观测产物未锚定到受管 CAS Blob 不得通过平台预言机
+expect_proof_error
+  theorem overclaim_oracle_unanchored_attack :
+      PlatformOracleEstablished {
+        sampleValidDiffOracle with attackArtifactAnchored := false
+      } :=
+    fromCheckTrue checkPlatformOracle_sound _ rfl
+
+-- 差分响应摘要相同时不得通过
+expect_proof_error
+  theorem overclaim_oracle_identical_digest :
+      PlatformOracleEstablished {
+        sampleValidDiffOracle with
+        oracle := .differentialResponse {
+          expectedAttackStatus := some 200
+          expectedControlStatus := some 403
+          attackStatus := some 200
+          controlStatus := some 403
+          markerNonTautological := true
+          attackContainsMarker := true
+          controlContainsMarker := false
+          requireDistinctDigest := true
+          digestsDistinct := false
+        }
+      } :=
+    fromCheckTrue checkPlatformOracle_sound _ rfl
+
+-- OAST token 长度不足 12 不得通过
+expect_proof_error
+  theorem overclaim_oracle_short_oast_token :
+      PlatformOracleEstablished {
+        sampleValidOastOracle with
+        oracle := .oastReceipt {
+          tokenLength := 8
+          minReceipts := 1
+          attackReceipts := 1
+          requireZeroControl := true
+          controlReceipts := 0
+        }
+      } :=
+    fromCheckTrue checkPlatformOracle_sound _ rfl
+
+-- OAST 阴性对照组收到回执不得通过
+expect_proof_error
+  theorem overclaim_oracle_control_oast_receipt :
+      PlatformOracleEstablished {
+        sampleValidOastOracle with
+        oracle := .oastReceipt {
+          tokenLength := 16
+          minReceipts := 1
+          attackReceipts := 1
+          requireZeroControl := true
+          controlReceipts := 1
+        }
+      } :=
+    fromCheckTrue checkPlatformOracle_sound _ rfl
+
+-- finding.gate 携带未通过的 platform_oracle 时不得通过
+expect_proof_error
+  theorem overclaim_finding_failed_platform_oracle :
+      FormalFindingReportable {
+        claim := sampleValidClaim
+        domainGate := .web {
+          validThreatRole := true
+          impactExceedsExistingCapability := true
+          notSelfHarm := true
+          notThirdPartyOwned := true
+          scope := .inScope
+          unlistedJustified := false
+          env := .prod
+          hasObservableSecurityImpact := true
+          notExcludedCategory := true
+        }
+        severity := .high
+        confidence := .high
+        policy := .chOnly
+        platformOracle := some { sampleValidOastOracle with controlArtifactAnchored := false }
+      } :=
+    fromCheckTrue checkFormalFinding_sound _ rfl
 
 end DeepSonarVulnologyTests.Proofs
