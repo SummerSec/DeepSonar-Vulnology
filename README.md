@@ -22,7 +22,7 @@ DeepSonar 原生 Lean 4 形式化漏洞与门禁验证内核。
 
 ## 快速开始
 
-安装 [Elan](https://lean-lang.org/install/) 后，`lake` 会自动激活 `lean-toolchain` 锁定的 Lean `v4.19.0`。
+安装 [Elan](https://lean-lang.org/install/) 后，`lake` 会自动激活 `lean-toolchain` 锁定的 Lean `v4.37.1`。
 
 ```bash
 lake build   # 编译原生验证器可执行文件

@@ -21,7 +21,7 @@
 
 1. [`DESIGN.md`](DESIGN.md)：当前 as-built 架构摘要、四层验证真相、公理与源码绑定安全硬门、34 条内核规则全景与开放边界。
 2. [`LESSONS.md`](LESSONS.md)：本仓在 Lean 4.19.0、进程内内核、Git SHA-256 仓库与 DeepSonar 联调中的实操经验（操作经验，与本文件冲突时以本文件为准）。
-3. [`lakefile.toml`](lakefile.toml) 与 [`lean-toolchain`](lean-toolchain)：锁定 Lean 4 工具链（`leanprover/lean4:v4.19.0`）、零第三方 Lean 依赖配置与原生 `testDriver` / `lintDriver`。
+3. [`lakefile.toml`](lakefile.toml) 与 [`lean-toolchain`](lean-toolchain)：锁定 Lean 4 工具链（`leanprover/lean4:v4.37.1`）、零第三方 Lean 依赖配置与原生 `testDriver` / `lintDriver`。
 4. [`DeepSonarVulnology/Runner/Registry.lean`](DeepSonarVulnology/Runner/Registry.lean)：全部注册内核规则、别名、验证模式（`decidable` / `witness`）与父级提升链的单一代码真相源。
 5. 上游口径与消费方：
    - 漏洞定义与域门禁真相源：`SummerSec/DeepSonar-Skills`（`vuln-definitions*`、`shared/finding-schema.md`、`shared/severity-policy.md`）

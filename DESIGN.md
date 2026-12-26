@@ -1,7 +1,7 @@
 # DeepSonar-Vulnology Design
 
 > 状态：**当前主线 as-built 架构执行摘要与演进边界**。实现、形式化验证与外部调度联调分开记录。
-> 同步日期：2026-12-12
+> 同步日期：2026-12-26
 > **事实入口**：本文为架构执行摘要；操作红线与开发流程见 [`AGENTS.md`](AGENTS.md)，工程踩坑与复盘见 [`LESSONS.md`](LESSONS.md)。实现事实以源码、[`lakefile.toml`](lakefile.toml)、[`Registry.lean`](DeepSonarVulnology/Runner/Registry.lean) 和 [`DeepSonarVulnologyTests/`](DeepSonarVulnologyTests/) 为准；**实现违反已采纳规范时登记缺陷，不改写规范迎合 bug**。
 
 ---
@@ -172,7 +172,7 @@ DeepSonar 调度器通过 `apps/scheduler/src/vulnology-client.ts` 与 `vulnolog
 
 ## 8. 当前边界与开放演进
 
-- **已交付**：零第三方依赖 Lean 4.19.0 形式化库、34 条内核验证规则、94 项端到端测试、13 项编译期过度声明拒绝、零 `sorry` / 零自定义公理审计、GitHub Actions CI 以及 DeepSonar 调度器常驻 `serve` 接入分支。
+- **已交付**：零第三方依赖 Lean 4.37.1 形式化库、34 条内核验证规则、94 项端到端测试、13 项编译期过度声明拒绝、零 `sorry` / 零自定义公理审计、GitHub Actions CI 以及 DeepSonar 调度器常驻 `serve` 接入分支。
 - **未交付 / 外部依赖**：
   - **宿主命令执行回执（`execution_assurance`）**：本仓只负责在前提给定后保证逻辑链与源码字节绑定无误；动态复现命令的宿主级签发回执属于 DeepSonar RuntimeHost 后续演进能力。
   - **规则自动同步校验**：`DeepSonar-Skills` 条款演化后，当前需人工或 Agent 同步更新本仓 Lean 模型，后续可增加跨仓条款 ID 一致性检查脚本。

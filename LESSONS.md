@@ -68,3 +68,13 @@
 - **原因**：`actions/checkout@v4` 内部执行裸 `git init`（默认创建 `sha1` 仓库），再 `fetch` 64 位 SHA-256 提交号时被 Git 拒绝。
 - **结论**：SHA-256 仓库在 Actions 中必须通过 `git clone` 自动协商 `object-format=sha256`，而不是依赖 `actions/checkout@v4` 的 `git init + fetch`。
 - **下次**：在 SHA-256 仓库的工作流里直接使用 `git clone --filter=blob:none` 加 `git checkout --detach "$GITHUB_SHA"` 检出目标提交。
+
+## 十一、Lean 4.19.0 升级到 4.37.1 的 4 处标准库与内核 API 变更
+
+- **现象**：切换 `lean-toolchain` 到 `leanprover/lean4:v4.37.1` 后，全部形式化模型与证明模块零报错通过，仅在 `Core/`、`Runner/` 与 `Lint.lean` 命中 4 处 API 变更：`String.mk` 弃用、`String.trim` 移除、`CollectAxioms.collect` 转为模块内部符号、`Environment.addDeclCore` 新增 `maxRecDepth : USize` 参数。
+- **原因**：Lean 4.26+ 将 `String` 裁剪接口重构为返回 `String.Slice` 的 `trimAscii`；Lean 4.33+ 起内核与 `CollectAxioms` 模块收紧了公开导出边界，并显式区分 `maxHeartbeats` 与 `maxRecDepth`。
+- **结论**：
+  - `String.mk` 改为 `String.ofList`，`String.trim` 改为 `String.trimAscii.toString`。
+  - `Environment.addDeclCore 0 decl none` 改为 `Environment.addDeclCore 0 0 decl none`（`0` 保持不限制递归深度的既有语义）。
+  - 在 `Core/Audit.lean` 增加基于 `Lean.collectAxioms` 与局部 `MonadEnv (ReaderT Environment Id)` 的纯函数封装 `collectEnvAxioms`，供 `Kernel.lean` 与 `Lint.lean` 复用。
+- **下次**：升级 Lean 工具链后除跑通 `lake build`、`lake test`、`lake lint` 外，必须反向验证 `expect_proof_error` 会拒绝合法定理（确认异步证明检查行为未回归）。
