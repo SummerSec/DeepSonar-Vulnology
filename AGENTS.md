@@ -19,7 +19,7 @@
 
 ## 事实入口（改动前按序核对）
 
-1. [`DESIGN.md`](DESIGN.md)：当前 as-built 架构摘要、四层验证真相、公理与源码绑定安全硬门、34 条内核规则全景与开放边界。
+1. [`DESIGN.md`](DESIGN.md)：当前 as-built 架构摘要、四层验证真相、公理与源码绑定安全硬门、35 条内核规则全景与开放边界。
 2. [`LESSONS.md`](LESSONS.md)：本仓在 Lean 4.19.0、进程内内核、Git SHA-256 仓库与 DeepSonar 联调中的实操经验（操作经验，与本文件冲突时以本文件为准）。
 3. [`lakefile.toml`](lakefile.toml) 与 [`lean-toolchain`](lean-toolchain)：锁定 Lean 4 工具链（`leanprover/lean4:v4.37.1`）、零第三方 Lean 依赖配置与原生 `testDriver` / `lintDriver`。
 4. [`DeepSonarVulnology/Runner/Registry.lean`](DeepSonarVulnology/Runner/Registry.lean)：全部注册内核规则、别名、验证模式（`decidable` / `witness`）与父级提升链的单一代码真相源。
@@ -40,7 +40,7 @@
 
 ### 2. 宿主边界安全红线
 
-- **源码绑定强制校验**：凡请求包含 `sources`，宿主边界（`Types.lean`）必须逐级使用 `IO.FS.realPath` 拒绝绝对路径、空段、`..` 穿越与任何符号链接，强制共享 8 MiB 读取预算，并用原生纯 Lean 4 `Core.Sha256` 核对真实字节区间摘要。
+- **源码绑定强制校验**：凡请求包含 `sources`，宿主边界（`Types.lean`）必须逐级使用 `IO.FS.realPath` 拒绝绝对路径、空段、`..` 穿越与任何符号链接，强制共享 8 MiB 读取预算，并用原生纯 Lean 4 `Core.Sha256` 核对真实字节区间摘要；`cas_blob` 模式必须显式传入 `--blob-dir`（或 `DEEPSONAR_VULNOLOGY_BLOB_DIR`）并严格校验受管不可变 URI 与内嵌 SHA-256。
 - **内核零信任加载**：`Kernel.lean` 加载 `.olean` 环境必须固定 `trustLevel := 0`，并通过 `Environment.addDeclCore` 提交真实 Lean 4 C++ 内核检验，检验完成后立即对主定理与全部提升定理执行 `CollectAxioms.collect` 审计。
 
 ### 3. 新增或修改规则的标准流程
