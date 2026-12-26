@@ -4,6 +4,7 @@
 -/
 import DeepSonarVulnology.Runner.Types
 import DeepSonarVulnology.Gates.ClaimGates
+import DeepSonarVulnology.Gates.PlatformOracle
 import DeepSonarVulnology.Domains.Policy
 import DeepSonarVulnology.Domains.Web
 import DeepSonarVulnology.Domains.OpenHarmony
@@ -24,6 +25,7 @@ namespace DeepSonarVulnology.Runner
 open Lean
 open DeepSonarVulnology.Theories.Arithmetic
 open DeepSonarVulnology.Gates
+open DeepSonarVulnology.Gates.PlatformOracle
 open DeepSonarVulnology.Domains
 open DeepSonarVulnology.Domains.Web
 open DeepSonarVulnology.Domains.OpenHarmony
@@ -43,6 +45,7 @@ open DeepSonarVulnology.Mechanisms.UnifiedFinding
 def adapterImports : Array Import := #[
   { module := `DeepSonarVulnology.Core.Verify },
   { module := `DeepSonarVulnology.Gates.ClaimGates },
+  { module := `DeepSonarVulnology.Gates.PlatformOracle },
   { module := `DeepSonarVulnology.Domains.Policy },
   { module := `DeepSonarVulnology.Domains.Web },
   { module := `DeepSonarVulnology.Domains.OpenHarmony },
@@ -437,7 +440,155 @@ private def mobileGateExpr (e : MobileGateEvidence) : Expr :=
     boolExpr e.minimalReproReady
   ]
 
-private def parseUnifiedFinding (j : Json) : Except String UnifiedFindingEvidence := do
+private def reqOptNat (j : Json) (field : String) : Except String (Option Nat) :=
+  match j.getObjVal? field with
+  | .error _ | .ok .null => .ok none
+  | .ok (.num _) =>
+    match j.getObjValAs? Nat field with
+    | .ok v => .ok (some v)
+    | .error _ => .error s!"字段 '{field}' 必须是非负整数"
+  | .ok _ => .error s!"字段 '{field}' 必须是非负整数或 null"
+
+private def reqNatList (j : Json) (field : String) : Except String (List Nat) :=
+  match j.getObjVal? field with
+  | .ok (.arr arr) =>
+    arr.toList.mapM fun item =>
+      match item.getNat? with
+      | .ok n => .ok n
+      | .error _ => .error s!"字段 '{field}' 的元素必须是非负整数"
+  | _ => .error s!"缺少或非法的自然数数组字段 '{field}'"
+
+private def reqSha256Str (j : Json) (field : String) : Except String String := do
+  let s ← reqStr j field
+  if !isSha256Hex s then
+    throw s!"字段 '{field}' 必须是 64 位十六进制 SHA-256"
+  return s.toLower
+
+/-- 解析 `platform_verifier` 确定性复现预言机证据。
+    防作弊设计：拒绝调用方自报 `attack_artifact_anchored`、`control_artifact_anchored` 与 `digests_distinct` 布尔字段；
+    锚定与摘要差分状态完全从宿主已完成 SHA-256 校验的 `cas_blob` 证据列表实时派生。 -/
+private def parsePlatformOracle (sources : List VerifiedSource) (j : Json) :
+    Except String PlatformOracleEvidence := do
+  if (j.getObjVal? "attack_artifact_anchored").isOk then
+    throw "严禁自报布尔字段 'attack_artifact_anchored'（由宿主 cas_blob 校验结果派生）"
+  if (j.getObjVal? "control_artifact_anchored").isOk then
+    throw "严禁自报布尔字段 'control_artifact_anchored'（由宿主 cas_blob 校验结果派生）"
+  let attackSha ← reqSha256Str j "attack_sha256"
+  let controlSha ← reqSha256Str j "control_sha256"
+  let attackAnchored := sources.any fun s => s.kind == "cas_blob" && s.sha256.toLower == attackSha
+  let controlAnchored := sources.any fun s => s.kind == "cas_blob" && s.sha256.toLower == controlSha
+  let oracleObj ← reqObj j "oracle"
+  let kind ← reqStr oracleObj "kind"
+  let oracle ← match kind with
+    | "exit_code_crash" =>
+      pure (OraclePayload.exitCodeCrash {
+        expectedExitCodes := ← reqNatList oracleObj "expected_exit_codes"
+        controlExpectedExitCode := ← reqNat oracleObj "control_expected_exit_code"
+        attackExitCode := ← reqNat oracleObj "attack_exit_code"
+        controlExitCode := ← reqNat oracleObj "control_exit_code"
+        requiresCrashSignature := ← optBoolDef oracleObj "requires_crash_signature" false
+        crashSignatureNonTautological := ← optBoolDef oracleObj "crash_signature_non_tautological" false
+        attackMatchedSignature := ← optBoolDef oracleObj "attack_matched_signature" false
+        controlMatchedSignature := ← optBoolDef oracleObj "control_matched_signature" false
+      })
+    | "differential_response" =>
+      if (oracleObj.getObjVal? "digests_distinct").isOk then
+        throw "严禁自报布尔字段 'digests_distinct'（由 attack_sha256 与 control_sha256 比对派生）"
+      pure (OraclePayload.differentialResponse {
+        expectedAttackStatus := ← reqOptNat oracleObj "expected_attack_status"
+        expectedControlStatus := ← reqOptNat oracleObj "expected_control_status"
+        attackStatus := ← reqOptNat oracleObj "attack_status"
+        controlStatus := ← reqOptNat oracleObj "control_status"
+        markerNonTautological := ← reqBool oracleObj "marker_non_tautological"
+        attackContainsMarker := ← reqBool oracleObj "attack_contains_marker"
+        controlContainsMarker := ← reqBool oracleObj "control_contains_marker"
+        requireDistinctDigest := ← optBoolDef oracleObj "require_distinct_digest" true
+        digestsDistinct := attackSha != controlSha
+      })
+    | "oast_receipt" =>
+      pure (OraclePayload.oastReceipt {
+        tokenLength := ← reqNat oracleObj "token_length"
+        minReceipts := ← reqNat oracleObj "min_receipts"
+        attackReceipts := ← reqNat oracleObj "attack_receipts"
+        requireZeroControl := ← optBoolDef oracleObj "require_zero_control" true
+        controlReceipts := ← reqNat oracleObj "control_receipts"
+      })
+    | "log_pattern" =>
+      pure (OraclePayload.logPattern {
+        patternNonTautological := ← reqBool oracleObj "pattern_non_tautological"
+        attackMatched := ← reqBool oracleObj "attack_matched"
+        mustNotMatchControl := ← optBoolDef oracleObj "must_not_match_control" true
+        controlMatched := ← reqBool oracleObj "control_matched"
+      })
+    | other =>
+      throw s!"非法 oracle.kind: '{other}'（可选: exit_code_crash | differential_response | oast_receipt | log_pattern）"
+  return {
+    authorizationVerified := ← reqBool j "authorization_verified"
+    replayPolicyAllowed := ← reqBool j "replay_policy_allowed"
+    controlBaselinePresent := ← reqBool j "control_baseline_present"
+    controlCommandDistinct := ← reqBool j "control_command_distinct"
+    attackArtifactAnchored := attackAnchored
+    controlArtifactAnchored := controlAnchored
+    oracle := oracle
+  }
+
+private def oraclePayloadExpr : OraclePayload → Expr
+  | .exitCodeCrash o =>
+    mkApp (mkConst ``OraclePayload.exitCodeCrash) <|
+      mkAppN (mkConst ``ExitCodeCrashObservation.mk) #[
+        listExpr (mkConst ``Nat) natExpr o.expectedExitCodes,
+        natExpr o.controlExpectedExitCode,
+        natExpr o.attackExitCode,
+        natExpr o.controlExitCode,
+        boolExpr o.requiresCrashSignature,
+        boolExpr o.crashSignatureNonTautological,
+        boolExpr o.attackMatchedSignature,
+        boolExpr o.controlMatchedSignature
+      ]
+  | .differentialResponse o =>
+    mkApp (mkConst ``OraclePayload.differentialResponse) <|
+      mkAppN (mkConst ``DifferentialResponseObservation.mk) #[
+        optExpr (mkConst ``Nat) natExpr o.expectedAttackStatus,
+        optExpr (mkConst ``Nat) natExpr o.expectedControlStatus,
+        optExpr (mkConst ``Nat) natExpr o.attackStatus,
+        optExpr (mkConst ``Nat) natExpr o.controlStatus,
+        boolExpr o.markerNonTautological,
+        boolExpr o.attackContainsMarker,
+        boolExpr o.controlContainsMarker,
+        boolExpr o.requireDistinctDigest,
+        boolExpr o.digestsDistinct
+      ]
+  | .oastReceipt o =>
+    mkApp (mkConst ``OraclePayload.oastReceipt) <|
+      mkAppN (mkConst ``OastReceiptObservation.mk) #[
+        natExpr o.tokenLength,
+        natExpr o.minReceipts,
+        natExpr o.attackReceipts,
+        boolExpr o.requireZeroControl,
+        natExpr o.controlReceipts
+      ]
+  | .logPattern o =>
+    mkApp (mkConst ``OraclePayload.logPattern) <|
+      mkAppN (mkConst ``LogPatternObservation.mk) #[
+        boolExpr o.patternNonTautological,
+        boolExpr o.attackMatched,
+        boolExpr o.mustNotMatchControl,
+        boolExpr o.controlMatched
+      ]
+
+private def platformOracleExpr (e : PlatformOracleEvidence) : Expr :=
+  mkAppN (mkConst ``PlatformOracleEvidence.mk) #[
+    boolExpr e.authorizationVerified,
+    boolExpr e.replayPolicyAllowed,
+    boolExpr e.controlBaselinePresent,
+    boolExpr e.controlCommandDistinct,
+    boolExpr e.attackArtifactAnchored,
+    boolExpr e.controlArtifactAnchored,
+    oraclePayloadExpr e.oracle
+  ]
+
+private def parseUnifiedFinding (sources : List VerifiedSource) (j : Json) :
+    Except String UnifiedFindingEvidence := do
   let claim ← parseClaimEvidence (← reqObj j "claim")
   let domStr ← reqStr j "domain"
   let domObj ← reqObj j "domain_gate"
@@ -448,12 +599,17 @@ private def parseUnifiedFinding (j : Json) : Except String UnifiedFindingEvidenc
     | "db" | "database" => pure (DomainGatePayload.database (← parseDbGate domObj))
     | "mobile" => pure (DomainGatePayload.mobile (← parseMobileGate domObj))
     | other => throw s!"非法 domain: '{other}'（可选: web | openharmony | chrome | database | mobile）"
+  let platformOracle ← match j.getObjVal? "platform_oracle" with
+    | .error _ | .ok .null => pure none
+    | .ok (.obj m) => pure (some (← parsePlatformOracle sources (.obj m)))
+    | .ok _ => throw "字段 'platform_oracle' 必须是 JSON 对象或 null"
   return {
     claim := claim
     domainGate := domainGate
     severity := ← parseSeverity (← reqStr j "severity")
     confidence := ← parseConfidence (← reqStr j "confidence")
     policy := ← parseReportPolicy j
+    platformOracle := platformOracle
   }
 
 private def domainPayloadExpr : DomainGatePayload → Expr
@@ -469,7 +625,8 @@ private def unifiedFindingExpr (e : UnifiedFindingEvidence) : Expr :=
     domainPayloadExpr e.domainGate,
     severityExpr e.severity,
     confidenceExpr e.confidence,
-    reportPolicyExpr e.policy
+    reportPolicyExpr e.policy,
+    optExpr (mkConst ``PlatformOracleEvidence) platformOracleExpr e.platformOracle
   ]
 
 /-! ### 3. 底层数学、轨迹见证与八类通用机理编码器 -/
@@ -830,23 +987,34 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkFormalFinding
     soundThm := ``checkFormalFinding_sound
-    encode := fun j => do return unifiedFindingExpr (← parseUnifiedFinding j)
-    diagnose := fun j =>
-      match parseUnifiedFinding j with
+    encode := fun sources j => do return unifiedFindingExpr (← parseUnifiedFinding sources j)
+    diagnose := fun sources j =>
+      match parseUnifiedFinding sources j with
       | .ok u => diagnoseUnifiedFailures u
       | .error _ => []
     classifyState := some fun j =>
-      match parseUnifiedFinding j with
+      match parseUnifiedFinding [] j with
       | .ok u => claimStateStr (classifyClaim u.claim)
       | .error _ => "unknown" },
+
+  { id := "platform.oracle"
+    aliases := ["platform.verifier", "deterministic.poc"]
+    mode := .decidable
+    checkFn := ``checkPlatformOracle
+    soundThm := ``checkPlatformOracle_sound
+    encode := fun sources j => do return platformOracleExpr (← parsePlatformOracle sources j)
+    diagnose := fun sources j =>
+      match parsePlatformOracle sources j with
+      | .ok po => diagnosePlatformOracleFailures po
+      | .error _ => [] },
 
   { id := "claim.gates"
     aliases := ["G1-G5", "claim"]
     mode := .decidable
     checkFn := ``checkClaimEstablished
     soundThm := ``checkClaimEstablished_sound
-    encode := fun j => do return claimEvidenceExpr (← parseClaimEvidence j)
-    diagnose := fun j =>
+    encode := fun _ j => do return claimEvidenceExpr (← parseClaimEvidence j)
+    diagnose := fun _ j =>
       match parseClaimEvidence j with
       | .ok c => diagnoseClaimFailures c
       | .error _ => []
@@ -860,7 +1028,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkOOBRead
     soundThm := ``checkOOBRead_sound
-    encode := encodeBuffer
+    encode := fun _ => encodeBuffer
     lifts := [{ parentId := "CWE-119", liftThm := ``lift_125_to_119 }] },
 
   { id := "CWE-787"
@@ -868,7 +1036,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkOOBWrite
     soundThm := ``checkOOBWrite_sound
-    encode := encodeBuffer
+    encode := fun _ => encodeBuffer
     lifts := [{ parentId := "CWE-119", liftThm := ``lift_787_to_119 }] },
 
   { id := "CWE-119"
@@ -876,14 +1044,14 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkImproperBufferBounds
     soundThm := ``checkImproperBufferBounds_sound
-    encode := encodeBuffer },
+    encode := fun _ => encodeBuffer },
 
   { id := "CWE-190"
     aliases := ["CWE-191", "CWE-681", "arithmetic"]
     mode := .decidable
     checkFn := ``checkArithmeticFlaw
     soundThm := ``checkArithmeticFlaw_sound
-    encode := encodeArithmetic
+    encode := fun _ => encodeArithmetic
     lifts := [{ parentId := "CWE-682", liftThm := ``lift_arith_to_682 }] },
 
   { id := "CWE-362"
@@ -891,14 +1059,14 @@ def registry : List RuleSpec := [
     mode := .witness
     checkFn := ``checkRaceWitness
     soundThm := ``checkRaceWitness_sound
-    encode := encodeRace },
+    encode := fun _ => encodeRace },
 
   { id := "CWE-416"
     aliases := ["uaf"]
     mode := .witness
     checkFn := ``checkUafWitness
     soundThm := ``checkUafWitness_sound
-    encode := encodeMemLifecycle
+    encode := fun _ => encodeMemLifecycle
     lifts := [{ parentId := "CWE-404", liftThm := ``lift_uaf_to_memLifecycle }] },
 
   { id := "CWE-415"
@@ -906,7 +1074,7 @@ def registry : List RuleSpec := [
     mode := .witness
     checkFn := ``checkDoubleFreeWitness
     soundThm := ``checkDoubleFreeWitness_sound
-    encode := encodeMemLifecycle
+    encode := fun _ => encodeMemLifecycle
     lifts := [{ parentId := "CWE-404", liftThm := ``lift_df_to_memLifecycle }] },
 
   { id := "mech.injection"
@@ -914,7 +1082,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkInjection
     soundThm := ``checkInjection_sound
-    encode := encodeInjection
+    encode := fun _ => encodeInjection
     lifts := [{ parentId := "CWE-74", liftThm := ``lift_injection_to_74 }] },
 
   { id := "mech.rce"
@@ -922,21 +1090,21 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkRce
     soundThm := ``checkRce_sound
-    encode := encodeRce },
+    encode := fun _ => encodeRce },
 
   { id := "mech.ssrf"
     aliases := ["ssrf", "CWE-918"]
     mode := .decidable
     checkFn := ``checkSsrf
     soundThm := ``checkSsrf_sound
-    encode := encodeSsrf },
+    encode := fun _ => encodeSsrf },
 
   { id := "CWE-862"
     aliases := ["authz.missing"]
     mode := .decidable
     checkFn := ``checkMissingAuthz
     soundThm := ``checkMissingAuthz_sound
-    encode := encodeAuthz
+    encode := fun _ => encodeAuthz
     lifts := [
       { parentId := "CWE-285", liftThm := ``lift_862_to_285 },
       { parentId := "CWE-284", liftThm := ``lift_285_to_284 }
@@ -947,7 +1115,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkIncorrectAuthz
     soundThm := ``checkIncorrectAuthz_sound
-    encode := encodeAuthz
+    encode := fun _ => encodeAuthz
     lifts := [
       { parentId := "CWE-285", liftThm := ``lift_863_to_285 },
       { parentId := "CWE-284", liftThm := ``lift_285_to_284 }
@@ -958,7 +1126,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkAuthz
     soundThm := ``checkAuthz_sound
-    encode := encodeAuthz
+    encode := fun _ => encodeAuthz
     lifts := [{ parentId := "CWE-284", liftThm := ``lift_285_to_284 }] },
 
   { id := "mech.deserialization"
@@ -966,86 +1134,86 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkDeserialization
     soundThm := ``checkDeserialization_sound
-    encode := encodeDeserialization },
+    encode := fun _ => encodeDeserialization },
 
   { id := "mech.file-access"
     aliases := ["file-access", "CWE-22", "CWE-434"]
     mode := .decidable
     checkFn := ``checkFileAccess
     soundThm := ``checkFileAccess_sound
-    encode := encodeFileAccess },
+    encode := fun _ => encodeFileAccess },
 
   { id := "mech.xxe"
     aliases := ["xxe", "CWE-611"]
     mode := .decidable
     checkFn := ``checkXxe
     soundThm := ``checkXxe_sound
-    encode := encodeXxe },
+    encode := fun _ => encodeXxe },
 
   { id := "mech.secrets"
     aliases := ["secrets", "CWE-798"]
     mode := .decidable
     checkFn := ``checkSecrets
     soundThm := ``checkSecrets_sound
-    encode := encodeSecrets },
+    encode := fun _ => encodeSecrets },
 
   { id := "mech.client-side"
     aliases := ["client-side", "CWE-79", "CWE-346", "CWE-942", "CWE-601", "CWE-1021"]
     mode := .decidable
     checkFn := ``checkClientSide
     soundThm := ``checkClientSide_sound
-    encode := encodeClientSide },
+    encode := fun _ => encodeClientSide },
 
   { id := "mech.logic-flaw"
     aliases := ["logic-flaw", "CWE-840"]
     mode := .decidable
     checkFn := ``checkLogicFlaw
     soundThm := ``checkLogicFlaw_sound
-    encode := encodeLogicFlaw },
+    encode := fun _ => encodeLogicFlaw },
 
   { id := "mech.logic-replay"
     aliases := ["logic-replay", "quota-escape"]
     mode := .witness
     checkFn := ``checkLogicReplayWitness
     soundThm := ``checkLogicReplayWitness_sound
-    encode := encodeLogicReplay },
+    encode := fun _ => encodeLogicReplay },
 
   { id := "mech.ai-agent"
     aliases := ["ai-agent", "CWE-1427"]
     mode := .decidable
     checkFn := ``checkAiAgent
     soundThm := ``checkAiAgent_sound
-    encode := encodeAiAgent
-    diagnose := diagnoseAiAgent },
+    encode := fun _ => encodeAiAgent
+    diagnose := fun _ => diagnoseAiAgent },
 
   { id := "mech.component"
     aliases := ["component", "CWE-1395", "CWE-1188"]
     mode := .decidable
     checkFn := ``checkComponent
     soundThm := ``checkComponent_sound
-    encode := encodeComponent },
+    encode := fun _ => encodeComponent },
 
   { id := "mech.cloud-native"
     aliases := ["cloud-native", "CWE-653", "CWE-732"]
     mode := .decidable
     checkFn := ``checkCloudNative
     soundThm := ``checkCloudNative_sound
-    encode := encodeCloudNative },
+    encode := fun _ => encodeCloudNative },
 
   { id := "mech.crypto"
     aliases := ["crypto", "CWE-347", "CWE-353", "CWE-345", "CWE-295"]
     mode := .decidable
     checkFn := ``checkCrypto
     soundThm := ``checkCrypto_sound
-    encode := encodeCrypto },
+    encode := fun _ => encodeCrypto },
 
   { id := "severity.matrix"
     aliases := ["matrix", "adj"]
     mode := .decidable
     checkFn := ``checkSeverityClaim
     soundThm := ``checkSeverityClaim_sound
-    encode := fun j => do return severityClaimExpr (← parseSeverityClaim j)
-    diagnose := fun j =>
+    encode := fun _ j => do return severityClaimExpr (← parseSeverityClaim j)
+    diagnose := fun _ j =>
       match parseSeverityClaim j with
       | .ok sc => diagnoseSeverityFailures sc
       | .error _ => [] },
@@ -1055,7 +1223,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkMissingCriticalAuth
     soundThm := ``checkMissingCriticalAuth_sound
-    encode := encodeAuth
+    encode := fun _ => encodeAuth
     lifts := [{ parentId := "CWE-287", liftThm := ``lift_306_to_287 }] },
 
   { id := "CWE-287"
@@ -1063,21 +1231,21 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkImproperAuth
     soundThm := ``checkImproperAuth_sound
-    encode := encodeAuth },
+    encode := fun _ => encodeAuth },
 
   { id := "CWE-352"
     aliases := ["csrf"]
     mode := .decidable
     checkFn := ``checkCsrf
     soundThm := ``checkCsrf_sound
-    encode := encodeCsrf },
+    encode := fun _ => encodeCsrf },
 
   { id := "CWE-23"
     aliases := ["path-traversal.relative"]
     mode := .decidable
     checkFn := ``checkRelativePathTraversal
     soundThm := ``checkRelativePathTraversal_sound
-    encode := encodePathTraversal
+    encode := fun _ => encodePathTraversal
     lifts := [{ parentId := "CWE-22", liftThm := ``lift_23_to_22 }] },
 
   { id := "CWE-36"
@@ -1085,7 +1253,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkAbsolutePathTraversal
     soundThm := ``checkAbsolutePathTraversal_sound
-    encode := encodePathTraversal
+    encode := fun _ => encodePathTraversal
     lifts := [{ parentId := "CWE-22", liftThm := ``lift_36_to_22 }] },
 
   { id := "CWE-78"
@@ -1093,7 +1261,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkOsCommandInjection
     soundThm := ``checkOsCommandInjection_sound
-    encode := encodeCommandInjection
+    encode := fun _ => encodeCommandInjection
     lifts := [
       { parentId := "CWE-77", liftThm := ``lift_78_to_77 },
       { parentId := "CWE-74", liftThm := ``lift_77_to_74 }
@@ -1104,7 +1272,7 @@ def registry : List RuleSpec := [
     mode := .decidable
     checkFn := ``checkCommandInjection
     soundThm := ``checkCommandInjection_sound
-    encode := encodeCommandInjection
+    encode := fun _ => encodeCommandInjection
     lifts := [{ parentId := "CWE-74", liftThm := ``lift_77_to_74 }] }
 ]
 

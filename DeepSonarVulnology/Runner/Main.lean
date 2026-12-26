@@ -11,6 +11,7 @@ private structure CliOpts where
   cmd : String := "verify"
   inputFile : Option System.FilePath := none
   baseDir : System.FilePath := "."
+  blobDir : Option System.FilePath := none
   oleanDir : Option System.FilePath := none
 
 private def parseArgs (args : List String) : Except String CliOpts := do
@@ -31,6 +32,9 @@ private def parseArgs (args : List String) : Except String CliOpts := do
     | "--base-dir" :: dir :: tl =>
       opts := { opts with baseDir := System.FilePath.mk dir }
       rest := tl
+    | "--blob-dir" :: dir :: tl =>
+      opts := { opts with blobDir := some (System.FilePath.mk dir) }
+      rest := tl
     | "--olean-dir" :: dir :: tl =>
       opts := { opts with oleanDir := some (System.FilePath.mk dir) }
       rest := tl
@@ -49,8 +53,8 @@ private def printUsage : IO Unit := do
   IO.println "deepsonar-vulnology — DeepSonar 原生 Lean 4 形式化漏洞与门禁验证内核"
   IO.println ""
   IO.println "用法:"
-  IO.println "  deepsonar-vulnology verify [evidence.json] [--base-dir DIR] [--olean-dir DIR]"
-  IO.println "  deepsonar-vulnology serve                  [--base-dir DIR] [--olean-dir DIR]"
+  IO.println "  deepsonar-vulnology verify [evidence.json] [--base-dir DIR] [--blob-dir DIR] [--olean-dir DIR]"
+  IO.println "  deepsonar-vulnology serve                  [--base-dir DIR] [--blob-dir DIR] [--olean-dir DIR]"
   IO.println "  deepsonar-vulnology list"
 
 private def readAllStdin : IO String := do
@@ -92,6 +96,9 @@ def main (args : List String) : IO UInt32 := do
   | "serve" =>
     let dirs ← resolveOleanDirs opts.oleanDir
     let env ← loadKernelEnv dirs
+    let resolvedBlobDir ← match opts.blobDir with
+      | some d => pure (some d)
+      | none => pure ((← IO.getEnv "DEEPSONAR_VULNOLOGY_BLOB_DIR").map System.FilePath.mk)
     let stdin ← IO.getStdin
     let stdout ← IO.getStdout
     repeat do
@@ -102,7 +109,7 @@ def main (args : List String) : IO UInt32 := do
       if trimmed.isEmpty then
         continue
       let resp ← match Json.parse trimmed with
-        | .ok payload => verifyRequest env opts.baseDir payload
+        | .ok payload => verifyRequest env opts.baseDir payload resolvedBlobDir
         | .error err => pure (Json.mkObj [
             ("verdict", .str "rejected"),
             ("error", .str s!"非法 JSON: {err}")
@@ -124,7 +131,10 @@ def main (args : List String) : IO UInt32 := do
         return 1
     let dirs ← resolveOleanDirs opts.oleanDir
     let env ← loadKernelEnv dirs
-    let resp ← verifyRequest env opts.baseDir payload
+    let resolvedBlobDir ← match opts.blobDir with
+      | some d => pure (some d)
+      | none => pure ((← IO.getEnv "DEEPSONAR_VULNOLOGY_BLOB_DIR").map System.FilePath.mk)
+    let resp ← verifyRequest env opts.baseDir payload resolvedBlobDir
     IO.println (Json.pretty resp)
     match verdictOf resp with
     | "proved" | "safe" => return 0

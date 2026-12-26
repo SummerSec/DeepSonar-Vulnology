@@ -136,7 +136,8 @@ private def extractRuleKey (payload : Json) : Except String String :=
     | .error _ => .error "请求缺少字符串字段 'rule'（或 'cwe'）"
 
 /-- 对单条 JSON 证据请求执行完整内核证明、父级提升与公理审计。 -/
-def verifyRequest (baseEnv : Environment) (baseDir : System.FilePath) (payload : Json) : IO Json := do
+def verifyRequest (baseEnv : Environment) (baseDir : System.FilePath) (payload : Json)
+    (blobDir : Option System.FilePath := none) : IO Json := do
   let t0 ← IO.monoNanosNow
   let elapsedMs := fun (t1 : Nat) => (t1 - t0).toFloat / 1000000.0
 
@@ -162,8 +163,8 @@ def verifyRequest (baseEnv : Environment) (baseDir : System.FilePath) (payload :
       (elapsedMs (← IO.monoNanosNow))
       (some s!"{spec.id} 为执行轨迹见证模式：单条未触发轨迹不能证明安全")
 
-  -- 第一步：宿主侧源码 SHA-256、字节区间与符号链接核验
-  let sources ← match ← validateSources baseDir payload with
+  -- 第一步：宿主侧源码与受管 CAS Blob SHA-256、字节区间及符号链接核验
+  let sources ← match ← validateSources baseDir blobDir payload with
     | .ok s => pure s
     | .error err =>
       return buildVerdictJson "rejected" spec.id (some false) none []
@@ -177,14 +178,14 @@ def verifyRequest (baseEnv : Environment) (baseDir : System.FilePath) (payload :
       return buildVerdictJson "rejected" spec.id (some false) none [] [] [] sources
         (elapsedMs (← IO.monoNanosNow)) (some "请求缺少 'evidence' 字段")
 
-  let evExpr ← match spec.encode evJson with
+  let evExpr ← match spec.encode sources evJson with
     | .ok e => pure e
     | .error err =>
       return buildVerdictJson "rejected" spec.id (some false) none [] [] [] sources
         (elapsedMs (← IO.monoNanosNow)) (some err)
 
   let claimState := spec.classifyState.map fun f => f evJson
-  let failedGates := spec.diagnose evJson
+  let failedGates := spec.diagnose sources evJson
 
   -- 第三步：提取可靠性定理中的精确类型与谓词
   let (evTy, predLam) ← match extractPredFromSound baseEnv spec.mode spec.soundThm with
