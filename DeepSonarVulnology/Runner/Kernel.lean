@@ -33,8 +33,7 @@ def loadKernelEnv (oleanDirs : List System.FilePath := []) : IO Environment := d
   Lean.importModules adapterImports {} (trustLevel := 0)
 
 private def collectDeclAxioms (env : Environment) (declName : Name) : List Name :=
-  let (_, st) := (CollectAxioms.collect declName).run env {}
-  st.axioms.toList
+  collectEnvAxioms env declName
 
 private def auditDecls (env : Environment) (decls : List Name) : Except String (List String) := do
   let mut all : List Name := []
@@ -54,7 +53,7 @@ private def submitTheorem (env : Environment) (name : Name) (type value : Expr) 
     type := type
     value := value
   }
-  match env.addDeclCore 0 decl none with
+  match env.addDeclCore 0 0 decl none with
   | .ok env' => .ok env'
   | .error ex =>
     match ex with

@@ -95,7 +95,7 @@ private def wordToHex (w : UInt32) : String := Id.run do
     let shift : UInt32 := ((7 - i) * 4).toUInt32
     let nib := ((w >>> shift) &&& 0xf).toNat
     chars := chars ++ [hexDigit nib]
-  return String.mk chars
+  return String.ofList chars
 
 /-- 计算字节数组的 SHA-256 小写十六进制摘要（64 字符）。 -/
 def digestHex (msg : ByteArray) : String := Id.run do

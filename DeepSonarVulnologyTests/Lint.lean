@@ -43,7 +43,7 @@ private def auditSourceFile (path : System.FilePath) : IO (List String) := do
   let mut errs : List String := []
   let mut inBlockComment := false
   for (line, idx) in content.splitOn "\n" |>.zipIdx do
-    let trimmed := line.trim
+    let trimmed := line.trimAscii.toString
     if trimmed.startsWith "/-" then
       if !(trimmed.endsWith "-/") then
         inBlockComment := true
@@ -66,8 +66,7 @@ private def auditRegisteredAxioms (env : Environment) : List String := Id.run do
       if env.find? d |>.isNone then
         errs := errs ++ [s!"规则 {spec.id} 引用了不存在的声明: {d}"]
       else
-        let (_, st) := (CollectAxioms.collect d).run env {}
-        for ax in st.axioms.toList do
+        for ax in collectEnvAxioms env d do
           if !permittedAxioms.contains ax then
             errs := errs ++ [s!"规则 {spec.id} 的定理 {d} 依赖禁止公理: {ax}"]
   return errs

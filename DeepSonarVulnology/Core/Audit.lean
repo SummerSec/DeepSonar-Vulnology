@@ -13,6 +13,14 @@ open Lean Elab Command
 def permittedAxioms : List Name :=
   [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- 从给定内核环境中纯函数式收集声明依赖的全部公理。 -/
+def collectEnvAxioms (env : Environment) (declName : Name) : List Name :=
+  letI : MonadEnv (ReaderT Environment Id) := {
+    getEnv := read
+    modifyEnv := fun _ => pure ()
+  }
+  (Lean.collectAxioms (m := ReaderT Environment Id) declName env).toList
+
 /-- 编译期公理审计指令：若目标声明依赖白名单之外的公理，则直接编译报错。 -/
 elab "#check_clean_axioms " target:ident : command => do
   let declName ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo target

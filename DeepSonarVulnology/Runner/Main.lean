@@ -98,7 +98,7 @@ def main (args : List String) : IO UInt32 := do
       let line ← stdin.getLine
       if line.isEmpty then
         break
-      let trimmed := line.trim
+      let trimmed := line.trimAscii.toString
       if trimmed.isEmpty then
         continue
       let resp ← match Json.parse trimmed with
